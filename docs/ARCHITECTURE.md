@@ -298,7 +298,7 @@ plain string with no foreign key.
 - `(listingId, textHash)` is unique. Only the assessment matching the listing's
   **current** `postingTextHash` applies; older ones are ignored, never re-billed.
 - The adjustment is clamped to `±llm.maxAdjustment` (15) regardless of what the
-  model returns. None exist yet — `SCORING_ANTHROPIC_API_KEY` has never been set.
+  model returns.
 
 **Application** — the user's tracking record.
 - `listingId` is optional and unique: a listing has at most one application,
@@ -417,24 +417,22 @@ The letterhead — name, up to three contact lines, closing, default recipient
 and greeting, signature image (PNG/JPEG identified from its bytes, ≤ 512 KB)
 — is one `Setting` row, `coverletter.profile`, edited at
 `/cover-letter/settings`; it is personal data and never lives in the repo.
-Networking drafts and letters share one two-at-a-time limit
-(`lib/claude/slots.ts`).
+Networking drafts, letters and assessments run by hand share one
+two-at-a-time limit (`lib/claude/slots.ts`).
 
-**Two paths to Claude, kept apart:**
-
-| | Scoring (stage 2) | Networking drafts and cover letters |
-|---|---|---|
-| Client | Anthropic SDK, `lib/scoring/llm.ts` | Claude Agent SDK `0.3.283` (pinned exactly), `lib/claude/draftClient.ts` |
-| Auth | `SCORING_ANTHROPIC_API_KEY`, passed explicitly | `CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token` (one year) |
-| Billing | API credits | Your Claude plan's usage limits |
-| Runs in | worker and app | app only |
+**One path to Claude.** Scoring (stage 2), networking drafts and cover letters
+all go through `lib/claude/draftClient.ts`: the Claude Agent SDK `0.3.283`
+(pinned exactly), authenticated with `CLAUDE_CODE_OAUTH_TOKEN` from `claude
+setup-token` (one year) and counted against your Claude plan's usage limits.
+The worker and the app both need the token. Scoring used an API key until
+December 2026.
 
 Claude Code prefers `ANTHROPIC_AUTH_TOKEN`/`ANTHROPIC_API_KEY` over an OAuth
-token, so a stray key would silently move drafts to API billing. Hence: the
-scoring key's rename, the boot check (`lib/env-guard.ts`, fatal in both
-processes), and the drafting subprocess's **allowlisted environment** (PATH,
-the token, and HOME/`CLAUDE_CONFIG_DIR` pointed at a per-call temp dir that is
-deleted afterwards — the SDK's `env` replaces `process.env`, it doesn't merge).
+token, so a stray key would silently move every call to API billing. Hence the
+boot check (`lib/env-guard.ts`, fatal in both processes) and the subprocess's
+**allowlisted environment** (PATH, the token, and HOME/`CLAUDE_CONFIG_DIR`
+pointed at a per-call temp dir that is deleted afterwards — the SDK's `env`
+replaces `process.env`, it doesn't merge).
 `buildQueryOptions` locks the session down: `tools: []`, `allowedTools: []`,
 `permissionMode: "dontAsk"` plus a deny-all `canUseTool`, `mcpServers: {}` with
 `strictMcpConfig`, no skills/plugins/agents/hooks, `maxTurns: 1`,
@@ -449,10 +447,11 @@ a draft. Two more locks behind it: fixed env flags
 every word-initial `@` in the prompt to `＠`. Setting `DEBUG_CLAUDE_AGENT_SDK`
 in the app's environment makes the SDK write debug logs under the app's own
 config dir, outside the per-call temp dir — leave it unset. Personal
-use only — opening the app to anyone else means moving drafting to an API key.
+use only — opening the app to anyone else means moving all of it to an API key.
 **Token rotation:** re-run `claude setup-token` before the year is up, replace
-`TRACKER_CLAUDE_CODE_OAUTH_TOKEN`, restart the app; an expired token shows as
-"Claude not connected"/an auth error on Draft, never a crash.
+`TRACKER_CLAUDE_CODE_OAUTH_TOKEN`, recreate the app and the worker; an expired
+token shows as an auth error on Draft and stops stage 2 for each run (see the
+worker log), never a crash.
 - Deleting a contact is a real delete (third-party personal data): messages
   cascade, `Application.referredByContactId` is set null. `doNotContact` is
   the keep-the-record option.
@@ -538,11 +537,16 @@ forced passes minutes apart moved 8 and 31).
 or closed and **have posting text** (never a title-only call). New calls go
 only to listings with `ruleScore ≥ thresholds.llmMin`, highest first, capped by
 `LLM_MAX_CALLS_PER_RUN`. Stage 1 resets `llmAdjustment` on every rescore;
-stage 2 then re-applies it from the `(listingId, textHash)` cache at no API
-cost — for **any** listing with an assessment of its current text, whatever
+stage 2 then re-applies it from the `(listingId, textHash)` cache without a
+call — for **any** listing with an assessment of its current text, whatever
 its score, so one run by hand from the detail panel ("Run Claude assessment",
 `assessOneListing` via `lib/listings/assess.ts`, which fetches the posting
 first when there is no text) survives the next cycle.
+
+The calls share the plan's limits with everything else you use Claude for, so
+stage 2 stops calling for the rest of a run at 90% of a usage window, on paid
+extra usage, on a limit or auth error, or after three failed calls in a row.
+Saved assessments are still applied, and the next run picks up what is left.
 
 **Ranks** are recomputed at the end of every `rescoreListings` call, except the
 cycle's provisional pass (`updateRanks: false`) — ranking half-scored listings
@@ -667,10 +671,9 @@ run. Any content change rescores the whole catalog on the next run.
   fetch volume becomes a problem.
 - `thresholds.llmMin` — measured on `ruleScore`. Currently 40. Gates only new
   Claude calls; saved assessments re-apply below it.
-- `llm.*` — enabled, model, max adjustment, text/rationale/token caps, and
-  `temperature` (**0**; an assessment is cached forever against the posting-text
-  hash, so the first roll is the score the listing keeps — at the API default,
-  four identical calls on one posting spread 10 points on a ±15 scale).
+- `llm.*` — enabled, model, max adjustment, and text/rationale/token caps.
+  Thinking is always off and there is no temperature setting; the comment on
+  `createScoringClient` in `lib/scoring/llm.ts` has the measurements behind that.
 
 **`SCORING_ENGINE_VERSION` in `lib/scoring/engine.ts` — code, needs a deploy.**
 Bump it when scoring logic changes (see above).
@@ -698,14 +701,13 @@ that are read on every call. `.env.example` documents them all.
 | `DETAIL_MAX_PER_RUN` | worker | Posting fetches per cycle (default 1500) |
 | `DETAIL_CONCURRENCY` | worker | Sites fetched at once (default 8); each site stays sequential and rate-limited |
 | `SCORING_CONFIG_PATH` | worker, app | Location of `scoring.json` |
-| `SCORING_ANTHROPIC_API_KEY` | worker, app | Stage 2; unset = cache only. Passed to the SDK explicitly. A plain `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` is **fatal at boot** in both processes (`lib/env-guard.ts`, via `instrumentation.ts` and `worker/index.ts`) |
-| `LLM_MAX_CALLS_PER_RUN` | worker | Claude spend cap (malformed ⇒ default, never "no cap") |
+| `LLM_MAX_CALLS_PER_RUN` | worker | Claude call cap (malformed ⇒ default, never "no cap") |
 | `LLM_MAX_CANDIDATES_PER_RUN` | worker | Bounds the stage-2 candidate query |
 | `RESCORE_MAX_AGE_HOURS` | worker | Max-age reclaim window |
 | `DIGEST_CRON` | worker | Daily-digest schedule |
 | `CLOSING_SOON_CRON` | worker | Closing-soon schedule |
 | `ALERT_TIMEZONE` | worker, app | Timezone for alert dates; also used to format AlertLog timestamps server-side, so the recent-alerts list can't hydrate-mismatch. Networking follow-up due days are computed and displayed in it too |
-| `CLAUDE_CODE_OAUTH_TOKEN` | app | Networking drafts on your Claude subscription (`claude setup-token`); unset = "Claude not connected". Only this, PATH and a temp HOME reach the drafting subprocess |
+| `CLAUDE_CODE_OAUTH_TOKEN` | worker, app | Every Claude call, on your subscription (`claude setup-token`); unset = saved assessments only, and "Claude not connected". Only this, PATH, a temp HOME and fixed flags reach the subprocess. A plain `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` is **fatal at boot** in both processes (`lib/env-guard.ts`, via `instrumentation.ts` and `worker/index.ts`) |
 | `DRAFTING_MODEL` | app | Draft model, default `claude-sonnet-5`. Not in `scoring.json`: that file is hashed, so editing it rescores everything |
 | `APP_URL` | worker, app | Public origin for digest links to contact pages (compose: `https://${TRACKER_HOST}`); unset = path only |
 | `DISCORD_WEBHOOK_URL` | worker, app | Discord channel; unset = channel disabled |
@@ -765,7 +767,7 @@ lib/
   scoring/
     config.ts              loads + validates + hashes scoring.json
     engine.ts              pure stage-1 scorer + disqualifiers; SCORING_ENGINE_VERSION
-    llm.ts                 stage-2 Claude call (structured output, clamped)
+    llm.ts                 stage-2 Claude call (plain JSON, Zod-checked, clamped)
     rescore.ts             persistence: stage 1, stage 2, ranks, raw-SQL schema guard
   listings/                table read model, detail read model, row mutations, facets, saved views
   applications/            import parse/match, commit, tracker + dashboard, CSV;
@@ -784,7 +786,7 @@ lib/
                            profile schema (all pure); PDF writer (pdf-lib);
                            letters + profile persistence
   claude/                  draftClient.ts — the locked-down Agent SDK client;
-                           slots.ts — the shared two-drafts-at-once limit
+                           slots.ts — the app's shared two-calls-at-once limit
   alerts/
     settings.ts            threshold schema + defaults (pure)
     config.ts              Setting-table read/write; re-exports settings.ts
@@ -821,7 +823,7 @@ What `CLAUDE.md`'s original plan describes, against what exists after Phase 3:
 | "Not applied" = absence of an Application row | Also a `NOT_APPLIED` row holding pre-apply notes or a cover letter. |
 | Detail fetch gated on the score | Gated on **`gateScore`** (tech fit excluded) — the plain score deadlocked. |
 | Rank derived for display | **Persisted** on Listing, with movement history. The ↑/↓ indicator is shown only when the listing's own score moved (`scoreMoved`) — 88% of ranked rows carried a cascade move, which told the reader nothing. |
-| Stage 2 adjusts scores | It never ran: the structured-output schema sent `minimum`/`maximum` on an integer, which the Messages API rejects with a 400, so **every** stage-2 call failed while the mocked tests stayed green. Fixed, and now pinned at `temperature: 0`. |
+| Stage 2 adjusts scores | It never ran: the structured-output schema sent `minimum`/`maximum` on an integer, which the Messages API rejects with a 400, so **every** stage-2 call failed while the mocked tests stayed green. Fixed. Since December 2026 it runs on the Claude subscription instead of an API key. |
 | Two curated sources | Plus a third: every company job board on Greenhouse, Lever and Ashby that any listing has linked to, read through its public feed (`lib/ingestion/adapters/job-boards.ts`). Run live against six real boards (Figma, Cloudflare, Palantir, Ramp, Notion and a nonexistent one) in development; **not yet run inside the deployed worker**. Workday and SmartRecruiters feeds are not read. |
 | intern-list HTML scrape | Parses the embedded jobright.ai minisite's `__NEXT_DATA__`; gets only the newest 50 per run because deeper pages need jobright's robots-disallowed `/api`. |
 | Separate test database | Separate test **schema** (see the `prisma dev` trap). |

@@ -219,12 +219,14 @@ export async function assessPosting(
  *
  * Thinking is off on purpose. An assessment is cached forever against the hash
  * of the posting text, so whatever the first call returns is the score that
- * listing keeps, and the Agent SDK has no temperature to pin. Measured on
- * seven postings, five calls each: Haiku 4.5 with thinking off repeated itself
- * exactly on six of them, while turning thinking on, or moving to Haiku 5.5,
- * spread a single posting by as much as 8 to 16 points. Adding a JSON schema
- * (in the prompt, or as the SDK's structured output) turned +8s into -8s, so
- * the prompt asks for plain JSON.
+ * listing keeps, and the Agent SDK has no temperature to pin. Measured with
+ * five calls each on 24 random postings, Haiku 4.5 with thinking off gave 20 of
+ * them the same score every time and moved none by more than 4 points. (A truly
+ * borderline posting can still flip: one from another sample went from +8 to -8
+ * in about one call in five.) Turning thinking on, or moving to Haiku 5.5,
+ * spread single postings by as much as 8 to 16 points. Adding a JSON schema (in
+ * the prompt, or as the SDK's structured output) turned +8s into -8s, so the
+ * prompt asks for plain JSON.
  *
  * The plan's limits are shared with the user's own Claude use, so this backs
  * off near the end of a usage window, and on paid extra usage, instead of

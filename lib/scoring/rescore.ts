@@ -418,8 +418,8 @@ async function runStageTwo(
       dismissed: false,
       likelyClosed: false,
       OR: [{ ruleScore: { gte: settings.llmMin } }, { assessments: { some: {} } }],
-      // Stage 2 never runs without posting text — a title-only call is
-      // spent on no signal.
+      // Stage 2 never runs without posting text — a title alone says too
+      // little to spend a call on.
       postingText: { not: null },
       postingTextHash: { not: null },
     },

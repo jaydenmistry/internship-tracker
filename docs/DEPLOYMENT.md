@@ -118,8 +118,7 @@ to `~/docker/stacks/apps/.env` and fill in every one marked REQUIRED:
 | `TRACKER_DB_USER` / `_PASSWORD` / `_NAME` | REQUIRED | First boot only. Use `openssl rand -hex 32`: the value goes into `DATABASE_URL`, and base64's `/` would truncate it |
 | `TRACKER_USER_AGENT_CONTACT` | REQUIRED | Scraper contact address |
 | `TRACKER_AUTH_LOGOUT_URL` | optional | Authelia's logout URL, for the header link |
-| `TRACKER_SCORING_ANTHROPIC_API_KEY` | optional | Unset = deterministic scoring only. Renamed from `TRACKER_ANTHROPIC_API_KEY` |
-| `TRACKER_CLAUDE_CODE_OAUTH_TOKEN` | optional | Networking drafts, on your Claude subscription. From `claude setup-token` (valid one year — rotate it before then). Unset = "Claude not connected" |
+| `TRACKER_CLAUDE_CODE_OAUTH_TOKEN` | optional | Stage-2 scoring, networking drafts and cover letters, on your Claude subscription. From `claude setup-token` (valid one year — rotate it before then). Unset = rule-based scores only, and "Claude not connected" |
 | `TRACKER_DISCORD_WEBHOOK_URL` | optional | Unset = channel reports itself off |
 | `TRACKER_SMTP_*` | optional | Never tested against a real server |
 | `TRACKER_*_CRON`, `TRACKER_BACKUP_*` | optional | Defaults are sensible |
@@ -269,7 +268,7 @@ docker compose exec tracker-worker node -e "fetch('http://127.0.0.1:8081/refresh
 This takes a few minutes and makes outbound requests. Watch it with
 `docker compose logs -f tracker-worker`.
 
-**9. Drafting runs inside the container** (only if you set
+**9. Claude runs inside the container** (only if you set
 `TRACKER_CLAUDE_CODE_OAUTH_TOKEN`). The Agent SDK spawns a native Claude Code
 binary from a per-platform optional package. The runtime stage copies the full
 production `node_modules`, which on bookworm includes the glibc
@@ -282,7 +281,7 @@ docker compose exec tracker-app sh -c 'ls node_modules/@anthropic-ai/ && ls node
 
 Expect `claude-agent-sdk` and a `claude-agent-sdk-linux-x64` (or `-arm64`)
 directory containing a `claude` binary. Then open a contact, click **Draft**,
-and generate one. A "Drafting failed: … ENOENT" error means the binary isn't
+and generate one. A "The Claude call failed: … ENOENT" error means the binary isn't
 where the SDK looks (check the `ls` above, and the image's platform); an error
 about a read-only filesystem means the container can't write its per-call temp
 directory under `/tmp`. After a successful draft, confirm nothing was left
@@ -474,7 +473,7 @@ the thing that bites:
 1. **The image has never been built.** Not one `docker build`. Every stage and
    `COPY --from` is reasoned about, not observed.
 2. ~~**One image, two commands.**~~ **Retired.** The worker bundle's external
-   set was resolved from its actual esbuild metafile — `@anthropic-ai/sdk`,
+   set was resolved from its actual esbuild metafile — `@anthropic-ai/claude-agent-sdk`,
    `@prisma/adapter-pg`, `@prisma/client`, `cheerio`, `node-cron`,
    `nodemailer`, `robots-parser`, `zod` — and every one is in `dependencies`,
    so the production-only install the runtime copies first does contain them.

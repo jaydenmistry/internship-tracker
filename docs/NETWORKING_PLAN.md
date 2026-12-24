@@ -81,7 +81,8 @@ listings and applications the app already has.
 
 ## Claude access for drafting
 
-The app ends up with two separate paths to Claude:
+The app ends up with two separate paths to Claude (since December 2026 scoring
+uses the subscription path too; `ARCHITECTURE.md` has the current setup):
 
 | | Scoring | Drafting |
 |---|---|---|

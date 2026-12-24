@@ -1,8 +1,8 @@
 /**
  * How many Claude calls the app may run at once, across every kind (networking
- * messages, cover letters, an assessment run by hand). Each one spawns a Claude Code process of a couple of hundred
- * MB; one user never needs more than two at a time, and this stops a
- * double-click storm from starting ten.
+ * messages, cover letters, an assessment run by hand). Each one spawns a Claude
+ * Code process of a couple of hundred MB; one user never needs more than two at
+ * a time, and this stops a double-click storm from starting ten.
  */
 export const MAX_CONCURRENT_DRAFTS = 2;
 
