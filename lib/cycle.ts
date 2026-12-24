@@ -18,8 +18,8 @@ import { loadScoringConfig } from "@/lib/scoring/config";
  * page would be thousands of requests, so a cheap provisional score (title,
  * category, company, location, freshness) picks which pages are worth
  * fetching. Newly fetched text clears the listing's stored config hash, so the
- * final pass rescores exactly those listings, and only then does stage 2 spend
- * API calls.
+ * final pass rescores exactly those listings, and only then does stage 2 call
+ * Claude.
  */
 export interface CycleOptions {
   now?: Date;
@@ -31,7 +31,7 @@ export interface CycleOptions {
   skipDetail?: boolean;
   /** Replace the adapter registry (integration tests use fake sources). */
   adapterOverride?: SourceAdapter[];
-  /** Injected for tests; defaults to a real Anthropic client when stage 2 runs. */
+  /** Injected for tests; defaults to the real client when stage 2 runs. */
   llmClient?: LlmClient;
 }
 
@@ -90,7 +90,7 @@ export async function runFullCycle(opts: CycleOptions = {}): Promise<CycleSummar
   log(
     `[cycle] ingest ${ingestion.sources.map((s) => `${s.source}:${s.itemsNew}new`).join(" ")} | ` +
       `detail ${detail.fetched} fetched | scored ${provisional.scored}+${final.scored} | ` +
-      `llm ${final.llmCalls} calls, ${final.llmCacheHits} cached`,
+      `llm ${final.llmCalls} calls, ${final.llmCacheHits} cached, ${final.llmFailures} failed`,
   );
 
   return { ingestion, provisional, detail, final };

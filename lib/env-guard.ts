@@ -1,12 +1,11 @@
 /**
  * Refuse to boot with an ambient Anthropic credential in the environment.
  *
- * The scoring key lives in SCORING_ANTHROPIC_API_KEY and is handed to the
- * Anthropic SDK explicitly (lib/scoring/llm.ts). The names below are the ones
- * SDKs and Claude Code pick up *on their own*: Claude Code prefers an API key
- * over a subscription token when both are present, so a stray
- * ANTHROPIC_API_KEY would quietly move networking drafts from the Claude plan
- * onto API billing. Failing at boot makes that a loud config error instead.
+ * Every Claude call runs on the subscription token in CLAUDE_CODE_OAUTH_TOKEN
+ * (lib/claude/draftClient.ts). Claude Code prefers the names below over that
+ * token when both are present, so a stray ANTHROPIC_API_KEY would quietly move
+ * scoring and drafts from the Claude plan onto API billing. Failing at boot
+ * makes that a loud config error instead.
  *
  * Blank values count as unset, the same way every other optional key here is
  * read — compose renders `${VAR:-}` as an empty string.
@@ -18,21 +17,20 @@ export function ambientAnthropicCredentials(env: Readonly<Record<string, string 
 }
 
 /**
- * Stage-2 scoring is optional, so a missing key must not stop either process —
- * but it silently turns every new posting into rule-only scoring, which is
- * easy to miss. Especially right after the rename from ANTHROPIC_API_KEY, when
- * an un-renamed .env is the likeliest cause. Returns whether it logged.
+ * The Claude features are optional, so a missing token must not stop either
+ * process — but it silently turns every new posting into rule-only scoring,
+ * which is easy to miss. Returns whether it logged.
  */
-export function reportMissingScoringKey(
+export function reportMissingClaudeToken(
   env: Readonly<Record<string, string | undefined>> = process.env,
   log: (message: string) => void = console.error,
   processName = "app",
 ): boolean {
-  if ((env.SCORING_ANTHROPIC_API_KEY ?? "").trim() !== "") return false;
+  if ((env.CLAUDE_CODE_OAUTH_TOKEN ?? "").trim() !== "") return false;
   log(
-    `[${processName}] SCORING_ANTHROPIC_API_KEY is not set — stage-2 Claude scoring is DISABLED ` +
-      `(rule-based scores only; cached assessments still apply). If this deployment used ` +
-      `ANTHROPIC_API_KEY before, rename it (host .env: TRACKER_SCORING_ANTHROPIC_API_KEY).`,
+    `[${processName}] CLAUDE_CODE_OAUTH_TOKEN is not set — stage-2 Claude scoring is DISABLED ` +
+      `(rule-based scores only; cached assessments still apply). Get a token with ` +
+      `\`claude setup-token\` (host .env: TRACKER_CLAUDE_CODE_OAUTH_TOKEN).`,
   );
   return true;
 }
@@ -69,8 +67,8 @@ export function assertNoAmbientAnthropicCredentials(env: Readonly<Record<string,
   const found = ambientAnthropicCredentials(env);
   if (found.length === 0) return;
   throw new Error(
-    `${found.join(" and ")} must not be set. The scoring key is read from ` +
-      `SCORING_ANTHROPIC_API_KEY; an ambient Anthropic credential would be picked ` +
-      `up by clients that are meant to use something else. Rename or unset it.`,
+    `${found.join(" and ")} must not be set. Claude runs on the subscription token in ` +
+      `CLAUDE_CODE_OAUTH_TOKEN, and Claude Code would use this credential instead and ` +
+      `bill it. Unset it.`,
   );
 }

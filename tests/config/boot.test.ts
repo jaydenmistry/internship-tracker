@@ -3,12 +3,12 @@ import {
   ambientAnthropicCredentials,
   assertNoAmbientAnthropicCredentials,
   reportBadAppUrl,
-  reportMissingScoringKey,
+  reportMissingClaudeToken,
 } from "@/lib/env-guard";
 
 describe("assertNoAmbientAnthropicCredentials", () => {
   it("passes when neither ambient variable is set", () => {
-    expect(() => assertNoAmbientAnthropicCredentials({ SCORING_ANTHROPIC_API_KEY: "sk-ant-x" })).not.toThrow();
+    expect(() => assertNoAmbientAnthropicCredentials({ CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat-x" })).not.toThrow();
   });
 
   it("treats blank values as unset (compose renders ${VAR:-} as empty)", () => {
@@ -34,21 +34,21 @@ describe("assertNoAmbientAnthropicCredentials", () => {
   });
 });
 
-describe("reportMissingScoringKey", () => {
-  it("logs a clear, actionable error when the scoring key is unset or blank", () => {
-    for (const env of [{}, { SCORING_ANTHROPIC_API_KEY: "  " }]) {
+describe("reportMissingClaudeToken", () => {
+  it("logs a clear, actionable error when the token is unset or blank", () => {
+    for (const env of [{}, { CLAUDE_CODE_OAUTH_TOKEN: "  " }]) {
       const lines: string[] = [];
-      expect(reportMissingScoringKey(env, (m) => lines.push(m), "worker")).toBe(true);
+      expect(reportMissingClaudeToken(env, (m) => lines.push(m), "worker")).toBe(true);
       expect(lines).toHaveLength(1);
-      expect(lines[0]).toMatch(/^\[worker\] SCORING_ANTHROPIC_API_KEY is not set/);
+      expect(lines[0]).toMatch(/^\[worker\] CLAUDE_CODE_OAUTH_TOKEN is not set/);
       expect(lines[0]).toMatch(/stage-2 Claude scoring is DISABLED/);
-      expect(lines[0]).toMatch(/TRACKER_SCORING_ANTHROPIC_API_KEY/);
+      expect(lines[0]).toMatch(/TRACKER_CLAUDE_CODE_OAUTH_TOKEN/);
     }
   });
 
-  it("stays quiet when the key is set, and never echoes it", () => {
+  it("stays quiet when the token is set, and never echoes it", () => {
     const lines: string[] = [];
-    expect(reportMissingScoringKey({ SCORING_ANTHROPIC_API_KEY: "sk-ant-x" }, (m) => lines.push(m))).toBe(false);
+    expect(reportMissingClaudeToken({ CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat-x" }, (m) => lines.push(m))).toBe(false);
     expect(lines).toEqual([]);
   });
 });

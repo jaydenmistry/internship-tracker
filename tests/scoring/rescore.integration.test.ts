@@ -1,28 +1,26 @@
 import { createHash } from "node:crypto";
 import { hasTestDatabase } from "../db-url";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { DraftClientError } from "@/lib/claude/draftClient";
 import type { LlmClient } from "@/lib/scoring/llm";
 
 // Integration tests for the scoring orchestration layer: real Prisma, real
-// config file, mocked Anthropic client. Needs the local dev database.
+// config file, mocked Claude client. Needs the local dev database.
 const hasDb = hasTestDatabase();
 
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 
 /** A client that returns a fixed adjustment and counts calls. */
 function mockClient(adjustment: number, rationale = "Strong backend and infrastructure focus.") {
-  const create = vi.fn(async () => ({
-    content: [{ type: "text", text: JSON.stringify({ adjustment, rationale }) }],
-    model: "mock-model",
-  }));
-  return { client: { messages: { create } } as unknown as LlmClient, create };
+  const create = vi.fn(async () => JSON.stringify({ adjustment, rationale }));
+  return { client: { complete: create } satisfies LlmClient, create };
 }
 
-function failingClient() {
-  const create = vi.fn(async () => {
-    throw new Error("api exploded");
+function failingClient(error: Error = new Error("call exploded")) {
+  const create = vi.fn(async (): Promise<string> => {
+    throw error;
   });
-  return { client: { messages: { create } } as unknown as LlmClient, create };
+  return { client: { complete: create } satisfies LlmClient, create };
 }
 
 describe.skipIf(!hasDb)("scoring orchestration (integration)", () => {
@@ -185,7 +183,7 @@ describe.skipIf(!hasDb)("scoring orchestration (integration)", () => {
     expect(scored.finalScore).toBe(llmMin + 1 + 10);
     expect(await prisma.llmAssessment.count()).toBe(1);
 
-    // Second run: unchanged text → cache hit, no new API call.
+    // Second run: unchanged text → cache hit, no new call.
     const second = await rescoreListings({ llmClient: client, log: quiet });
     expect(create).toHaveBeenCalledTimes(1);
     expect(second.llmCacheHits).toBe(1);
@@ -232,7 +230,7 @@ describe.skipIf(!hasDb)("scoring orchestration (integration)", () => {
     expect(await prisma.llmAssessment.count()).toBe(0);
   });
 
-  it("respects the per-run API call cap", async () => {
+  it("respects the per-run call cap", async () => {
     const { config } = loadScoringConfig();
     const { llmMin } = orchestrationSettings(config);
     const hash = (await rescoreListings({ skipLlm: true, log: quiet })).configHash;
@@ -283,6 +281,50 @@ describe.skipIf(!hasDb)("scoring orchestration (integration)", () => {
     expect(l.finalScore).toBe(low + 7);
   });
 
+  describe("when Claude is unavailable", () => {
+    /** Five high scorers to assess, then a lower one that has an assessment. */
+    async function seed() {
+      const { llmMin } = orchestrationSettings(loadScoringConfig().config);
+      const hash = (await rescoreListings({ skipLlm: true, log: quiet })).configHash;
+      for (let i = 0; i < 5; i += 1) {
+        await makeListing({ ruleScore: llmMin + 9, scoringConfigHash: hash, postingText: `Distinct posting ${i}.` });
+      }
+      const assessed = await makeListing({ ruleScore: llmMin + 1, scoringConfigHash: hash, postingText: "Saved." });
+      await prisma.llmAssessment.create({
+        data: { listingId: assessed.id, textHash: sha256("Saved."), adjustment: 7, rationale: "r", model: "m" },
+      });
+      return assessed.id;
+    }
+
+    it.each(["UsageLimited", "NotAuthenticated"] as const)(
+      "stops calling after one %s, and still applies saved assessments",
+      async (kind) => {
+        const assessedId = await seed();
+        const { client, create } = failingClient(new DraftClientError(kind, "no"));
+        const summary = await rescoreListings({ llmClient: client, log: quiet });
+        expect(create).toHaveBeenCalledTimes(1);
+        expect(summary).toMatchObject({ llmCalls: 0, llmFailures: 1, llmCacheHits: 1 });
+        const l = await prisma.listing.findUniqueOrThrow({ where: { id: assessedId } });
+        expect(l.llmAdjustment).toBe(7);
+      },
+    );
+
+    it("stops after three failed calls in a row", async () => {
+      await seed();
+      const { client, create } = failingClient(new DraftClientError("Timeout", "slow"));
+      await rescoreListings({ llmClient: client, log: quiet });
+      expect(create).toHaveBeenCalledTimes(3);
+    });
+
+    it("keeps going when an answer is merely unusable", async () => {
+      await seed();
+      const create = vi.fn(async () => "I'd rather not say.");
+      const summary = await rescoreListings({ llmClient: { complete: create }, log: quiet });
+      expect(create).toHaveBeenCalledTimes(5);
+      expect(summary.llmFailures).toBe(5);
+    });
+  });
+
   describe("assessOneListing — the detail panel's button", () => {
     it("assesses a listing whatever its score, caches it, and the cycle keeps it", async () => {
       // No pre-set score: assessOneListing runs stage 1 itself.
@@ -309,7 +351,7 @@ describe.skipIf(!hasDb)("scoring orchestration (integration)", () => {
       expect(create).toHaveBeenCalledTimes(1);
     });
 
-    it("refuses without posting text, for a disqualified listing, and without a key", async () => {
+    it("refuses without posting text, for a disqualified listing, and without a token", async () => {
       const { client, create } = mockClient(5);
       const noText = await makeListing({ postingText: null });
       expect(await assessOneListing(noText.id, { llmClient: client, log: quiet })).toMatchObject({
@@ -325,12 +367,12 @@ describe.skipIf(!hasDb)("scoring orchestration (integration)", () => {
       expect(create).not.toHaveBeenCalled();
 
       const fine = await makeListing();
-      const saved = process.env.SCORING_ANTHROPIC_API_KEY;
-      delete process.env.SCORING_ANTHROPIC_API_KEY;
+      const saved = process.env.CLAUDE_CODE_OAUTH_TOKEN;
+      delete process.env.CLAUDE_CODE_OAUTH_TOKEN;
       try {
-        expect(await assessOneListing(fine.id, { log: quiet })).toMatchObject({ ok: false, reason: "no_key" });
+        expect(await assessOneListing(fine.id, { log: quiet })).toMatchObject({ ok: false, reason: "not_connected" });
       } finally {
-        if (saved !== undefined) process.env.SCORING_ANTHROPIC_API_KEY = saved;
+        if (saved !== undefined) process.env.CLAUDE_CODE_OAUTH_TOKEN = saved;
       }
 
       expect(await assessOneListing("missing-id", { llmClient: client, log: quiet })).toMatchObject({

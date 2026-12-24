@@ -4,20 +4,19 @@ import path from "node:path";
 import type { Options, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 
 /**
- * The drafting client: one locked-down, single-turn call to Claude through
- * the Claude Agent SDK, authenticated with YOUR Claude subscription
- * (CLAUDE_CODE_OAUTH_TOKEN, from `claude setup-token`) — not the scoring key.
+ * The Claude client: one locked-down, single-turn call through the Claude
+ * Agent SDK, authenticated with YOUR Claude subscription
+ * (CLAUDE_CODE_OAUTH_TOKEN, from `claude setup-token`). Networking drafts,
+ * cover letters and stage-2 scoring (lib/scoring/llm.ts) all go through it.
  *
- * Scoring keeps its own Anthropic-SDK client and API key (lib/scoring/llm.ts).
- * The two must never cross: Claude Code prefers ANTHROPIC_AUTH_TOKEN and
- * ANTHROPIC_API_KEY over an OAuth token, so a stray API key in this process's
- * environment would silently move drafts onto API billing. Three layers stop
- * that — the renamed scoring key, the boot check (lib/env-guard.ts), and the
- * allowlisted environment built here, which the SDK uses INSTEAD of
- * process.env.
+ * Claude Code prefers ANTHROPIC_AUTH_TOKEN and ANTHROPIC_API_KEY over an OAuth
+ * token, so a stray API key in this process's environment would silently move
+ * every call onto API billing. Two layers stop that — the boot check
+ * (lib/env-guard.ts) and the allowlisted environment built here, which the SDK
+ * uses INSTEAD of process.env.
  *
  * Personal use only: subscription auth covers one person's own use. If this
- * app is ever opened to anyone else, drafting must move to an API key first.
+ * app is ever opened to anyone else, all of it must move to an API key first.
  */
 
 /** Pinned exactly in package.json; option names change between versions. */
@@ -51,7 +50,7 @@ export class DraftClientError extends Error {
 /**
  * The ONLY environment variables the Claude Code subprocess gets. When `env`
  * is set the SDK uses it in place of process.env (not merged), so nothing
- * else — the scoring key, DATABASE_URL, SMTP_PASS — can reach it.
+ * else — DATABASE_URL, SMTP_PASS — can reach it.
  */
 export const DRAFT_ENV_ALLOWLIST = ["PATH", "HOME", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN"] as const;
 
@@ -69,6 +68,7 @@ export const DRAFT_ENV_HARDENING = {
 export function buildDraftEnv(
   source: Readonly<Record<string, string | undefined>>,
   configDir: string,
+  maxOutputTokens?: number,
 ): Record<string, string> {
   const token = (source.CLAUDE_CODE_OAUTH_TOKEN ?? "").trim();
   if (token === "") throw new DraftClientError("NotAuthenticated", "CLAUDE_CODE_OAUTH_TOKEN is not set");
@@ -81,6 +81,7 @@ export function buildDraftEnv(
     CLAUDE_CONFIG_DIR: configDir,
     CLAUDE_CODE_OAUTH_TOKEN: token,
     ...DRAFT_ENV_HARDENING,
+    ...(maxOutputTokens ? { CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(maxOutputTokens) } : {}),
   };
 }
 
@@ -90,6 +91,7 @@ export interface QueryOptionsInput {
   /** An empty directory: the session's working directory. */
   cwd: string;
   env: Record<string, string>;
+  thinking?: Options["thinking"];
   abortController?: AbortController;
 }
 
@@ -132,6 +134,7 @@ export function buildQueryOptions(input: QueryOptionsInput): Options {
     persistSession: false,
     cwd: input.cwd,
     env: input.env,
+    ...(input.thinking ? { thinking: input.thinking } : {}),
     ...(input.abortController ? { abortController: input.abortController } : {}),
   };
 }
@@ -143,6 +146,9 @@ export function buildQueryOptions(input: QueryOptionsInput): Options {
 export interface DraftRequest {
   system: string;
   prompt: string;
+  /** Overrides the client's model for this call. */
+  model?: string;
+  maxOutputTokens?: number;
 }
 
 export interface DraftClient {
@@ -155,6 +161,13 @@ type QueryFn = (params: { prompt: string; options?: Options }) => AsyncIterable<
 export interface DraftClientOptions {
   model?: string;
   timeoutMs?: number;
+  /** Omitted: the model's own default. */
+  thinking?: Options["thinking"];
+  /**
+   * Called with the share (0–1) of a plan usage window that is gone, when
+   * Claude reports it — it only does near the limit. Paid extra usage is 1.
+   */
+  onPlanUsage?: (used: number) => void;
   env?: Readonly<Record<string, string | undefined>>;
   /** Injected in tests; defaults to the SDK's query(). */
   queryImpl?: QueryFn;
@@ -197,16 +210,21 @@ export function createDraftClient(opts: DraftClientOptions = {}): DraftClient {
         await mkdir(cwd);
         await mkdir(configDir);
         const options = buildQueryOptions({
-          model,
+          model: req.model ?? model,
           systemPrompt: req.system,
           cwd,
-          env: buildDraftEnv(sourceEnv, configDir),
+          env: buildDraftEnv(sourceEnv, configDir, req.maxOutputTokens),
+          thinking: opts.thinking,
           abortController,
         });
         const query: QueryFn = opts.queryImpl ?? (await import("@anthropic-ai/claude-agent-sdk")).query;
 
         let limit: DraftClientError | null = null;
         for await (const msg of query({ prompt: req.prompt, options })) {
+          if (msg.type === "rate_limit_event") {
+            const used = msg.rate_limit_info.isUsingOverage ? 1 : msg.rate_limit_info.utilization;
+            if (used !== undefined) opts.onPlanUsage?.(used);
+          }
           if (msg.type === "rate_limit_event" && msg.rate_limit_info.status === "rejected") {
             const at = msg.rate_limit_info.resetsAt;
             limit = new DraftClientError(
@@ -226,7 +244,7 @@ export function createDraftClient(opts: DraftClientOptions = {}): DraftClient {
             if (msg.subtype !== "success" || msg.is_error) {
               throw new DraftClientError(
                 "BadOutput",
-                `Claude didn't finish the draft (${msg.subtype}${
+                `Claude didn't finish (${msg.subtype}${
                   "errors" in msg && msg.errors.length ? `: ${msg.errors.join("; ").slice(0, 300)}` : ""
                 }).`,
               );
@@ -237,9 +255,9 @@ export function createDraftClient(opts: DraftClientOptions = {}): DraftClient {
         if (limit) throw limit;
         throw new DraftClientError("BadOutput", "Claude ended without a result.");
       } catch (err) {
-        if (timedOut) throw new DraftClientError("Timeout", `No draft within ${Math.round(timeoutMs / 1000)}s.`);
+        if (timedOut) throw new DraftClientError("Timeout", `No answer within ${Math.round(timeoutMs / 1000)}s.`);
         if (err instanceof DraftClientError) throw err;
-        throw new DraftClientError("BadOutput", `Drafting failed: ${err instanceof Error ? err.message : String(err)}`);
+        throw new DraftClientError("BadOutput", `The Claude call failed: ${err instanceof Error ? err.message : String(err)}`);
       } finally {
         clearTimeout(timer);
         // The config dir may hold whatever Claude Code wrote during the call;

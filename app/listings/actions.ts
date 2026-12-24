@@ -251,7 +251,7 @@ export async function assessListingAction(
 ): Promise<ActionResult<{ adjustment: number; ruleScore: number; finalScore: number; cached: boolean; fetched: boolean }>> {
   // Every Server Action is a public POST endpoint. proxy.ts already blocks
   // unauthenticated callers, but this does not rely on that: a matcher mistake
-  // must cost a redirect, not a paid API call.
+  // must cost a redirect, not a Claude call.
   await requireSession();
   const parsed = detailSchema.safeParse(payload);
   if (!parsed.success) return invalid(parsed.error);

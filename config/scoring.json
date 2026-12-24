@@ -438,13 +438,12 @@
     "llmMin": 40
   },
   "llm": {
+    "_comment": "Runs on the Claude subscription with thinking off (lib/scoring/llm.ts says why), so pick a model that allows that.",
     "enabled": true,
     "model": "claude-haiku-4-5",
     "maxAdjustment": 15,
     "maxPostingTextChars": 6000,
     "maxRationaleChars": 300,
-    "maxTokens": 512,
-    "_temperature": "0 keeps stage 2 reproducible: an assessment is cached forever against the posting-text hash, so the first roll is the score the listing keeps. At the API default, four identical calls on one posting spread 10 points on a ±15 scale.",
-    "temperature": 0
+    "maxTokens": 512
   }
 }

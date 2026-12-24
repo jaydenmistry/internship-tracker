@@ -3,14 +3,16 @@ import { qualifiedTable } from "@/lib/sql";
 import type { Prisma } from "@/generated/prisma/client";
 import { loadScoringConfig, type ScoringConfig } from "@/lib/scoring/config";
 import { scoreListing, SCORING_ENGINE_VERSION, type ScoringInput } from "@/lib/scoring/engine";
-import { assessPosting, createAnthropicClient, type LlmClient } from "@/lib/scoring/llm";
+import { assessPosting, createScoringClient, type LlmClient } from "@/lib/scoring/llm";
+import { DraftClientError } from "@/lib/claude/draftClient";
+import { withDraftSlot } from "@/lib/claude/slots";
 
 /**
  * Persistence + orchestration around the pure scoring engine.
  *
  * Stage 1 runs over every listing whose stored scoringConfigHash differs from
  * the current config hash (so editing config/scoring.json triggers a rescore
- * with no restart and no redeploy). Stage 2 calls the Claude API only for
+ * with no restart and no redeploy). Stage 2 calls Claude only for
  * listings that clear the llmMin threshold AND have posting text, and only on
  * a cache miss keyed by (listingId, posting-text hash) — or for one listing
  * on request (assessOneListing).
@@ -21,14 +23,13 @@ export interface OrchestrationSettings {
   detailFetchMin: number;
   llmMin: number;
   llmEnabled: boolean;
-  /** Passed straight to assessPosting, so config edits reach the API call. */
+  /** Passed straight to assessPosting, so config edits reach the call. */
   llmOptions: {
     model: string;
     maxAdjustment: number;
     maxPostingTextChars: number;
     maxRationaleChars: number;
     maxTokens: number;
-    temperature: number;
   };
 }
 
@@ -43,7 +44,6 @@ export function orchestrationSettings(config: ScoringConfig): OrchestrationSetti
       maxPostingTextChars: config.llm.maxPostingTextChars,
       maxRationaleChars: config.llm.maxRationaleChars,
       maxTokens: config.llm.maxTokens,
-      temperature: config.llm.temperature,
     },
   };
 }
@@ -55,10 +55,10 @@ export interface RescoreOptions {
   force?: boolean;
   /** Skip stage 2 entirely (the provisional pass before detail fetching). */
   skipLlm?: boolean;
-  /** Injected for tests; defaults to a real Anthropic client when stage 2 runs. */
+  /** Injected for tests; defaults to the real client when stage 2 runs. */
   llmClient?: LlmClient;
   batchSize?: number;
-  /** Hard cap on API calls per run — cost guard. */
+  /** Hard cap on Claude calls per run. */
   maxLlmCalls?: number;
   /**
    * Recompute global ranks at the end (default true). The provisional pass of
@@ -315,9 +315,9 @@ const STAGE_TWO_SELECT = {
 } as const;
 
 /**
- * One paid Claude call for a listing's current posting text, saved against
+ * One Claude call for a listing's current posting text, saved against
  * that text's hash. Throws when the call fails (the caller keeps the stage-1
- * score); a failed cache write is only logged — the result is already paid for.
+ * score); a failed cache write is only logged — the call is already spent.
  */
 async function assessAndCache(
   listing: StageTwoListing,
@@ -338,7 +338,7 @@ async function assessAndCache(
     settings.llmOptions,
   );
   try {
-    // Upsert, not create: a write failure must not discard a paid result,
+    // Upsert, not create: a write failure must not discard a result,
     // and a concurrent run may have inserted the same (listing, text) pair.
     await prisma.llmAssessment.upsert({
       where: { listingId_textHash: { listingId: listing.id, textHash } },
@@ -375,12 +375,25 @@ async function applyAdjustment(listing: StageTwoListing, adjustment: number, now
   return finalScore;
 }
 
+/** Calls that fail one after another before stage 2 gives up for the run. */
+const MAX_FAILED_IN_A_ROW = 3;
+
+/** The token or the plan is the problem, so every other call would fail too. */
+function isAccountProblem(err: unknown): boolean {
+  return err instanceof DraftClientError && (err.kind === "NotAuthenticated" || err.kind === "UsageLimited");
+}
+
 /**
  * Stage 2: the Claude adjustment. New calls go only to listings that clear
  * llmMin and have posting text; a listing that already has an assessment of
  * its current text gets it re-applied whatever its score — stage 1 resets
  * finalScore on every pass, and an assessment run by hand on a lower scorer
  * must not quietly vanish the next morning.
+ *
+ * When Claude itself is unavailable (plan limit, bad token, no network) new
+ * calls stop for the rest of the run: each one starts a Claude Code process
+ * and may wait out its timeout. Saved assessments are still applied, and the
+ * listings left over are picked up by the next run.
  */
 async function runStageTwo(
   settings: OrchestrationSettings,
@@ -393,6 +406,9 @@ async function runStageTwo(
   let llmCacheHits = 0;
   let llmCalls = 0;
   let llmFailures = 0;
+  /** Unset once new calls are pointless for the rest of this run. */
+  let caller = client;
+  let failedInARow = 0;
 
   // postingText (up to 20KB/row) is deliberately NOT selected here: most
   // candidates are cache hits and never need it. It's fetched per cache miss.
@@ -402,7 +418,7 @@ async function runStageTwo(
       dismissed: false,
       likelyClosed: false,
       OR: [{ ruleScore: { gte: settings.llmMin } }, { assessments: { some: {} } }],
-      // Stage 2 never runs without posting text — a title-only call is money
+      // Stage 2 never runs without posting text — a title-only call is
       // spent on no signal.
       postingText: { not: null },
       postingTextHash: { not: null },
@@ -423,7 +439,7 @@ async function runStageTwo(
       adjustment = cached.adjustment;
       llmCacheHits += 1;
     } else {
-      if (!client || llmCalls >= maxCalls || (listing.ruleScore ?? 0) < settings.llmMin) continue;
+      if (!caller || llmCalls >= maxCalls || (listing.ruleScore ?? 0) < settings.llmMin) continue;
       const row = await prisma.listing.findUnique({
         where: { id: listing.id },
         select: { postingText: true },
@@ -432,13 +448,21 @@ async function runStageTwo(
 
       try {
         // Counted against the cap whenever the call returned: assessAndCache
-        // swallows a failed cache write, so a paid call can't slip past it.
-        adjustment = (await assessAndCache(listing, row.postingText, client, settings, log)).adjustment;
+        // swallows a failed cache write, so a call can't slip past it.
+        adjustment = (await assessAndCache(listing, row.postingText, caller, settings, log)).adjustment;
         llmCalls += 1;
+        failedInARow = 0;
       } catch (err) {
         // A failed assessment leaves the stage-1 score standing.
         llmFailures += 1;
         log(`[scoring] stage 2 failed for ${listing.id}: ${String(err)}`);
+        // An unusable answer is about this posting. A call that didn't go
+        // through is about Claude, and the next listing would hit it too.
+        failedInARow = err instanceof DraftClientError ? failedInARow + 1 : 0;
+        if (isAccountProblem(err) || failedInARow >= MAX_FAILED_IN_A_ROW) {
+          caller = undefined;
+          log("[scoring] stage 2 stopped calling Claude for this run; the rest wait for the next one");
+        }
         continue;
       }
     }
@@ -457,7 +481,7 @@ export type AssessOneResult =
   | { ok: true; cached: boolean; adjustment: number; ruleScore: number; finalScore: number }
   | {
       ok: false;
-      reason: "not_found" | "disabled" | "disqualified" | "no_text" | "no_key" | "failed";
+      reason: "not_found" | "disabled" | "disqualified" | "no_text" | "not_connected" | "failed";
       message: string;
     };
 
@@ -519,21 +543,28 @@ export async function assessOneListing(
     let client = opts.llmClient;
     if (!client) {
       try {
-        client = createAnthropicClient();
+        client = createScoringClient();
       } catch {
         return {
           ok: false,
-          reason: "no_key",
+          reason: "not_connected",
           message:
-            "No Anthropic API key is set. Add TRACKER_SCORING_ANTHROPIC_API_KEY to the server's .env and recreate the app container.",
+            "Claude isn't connected. Add TRACKER_CLAUDE_CODE_OAUTH_TOKEN (from `claude setup-token`) to the server's .env and recreate the app container.",
         };
       }
     }
+    const { postingText } = row;
+    const caller = client;
     try {
-      adjustment = (await assessAndCache(listing, row.postingText, client, settings, log)).adjustment;
+      const assessment = await withDraftSlot(
+        () => assessAndCache(listing, postingText, caller, settings, log),
+        () => new Error("two Claude requests are already running, so try again in a moment."),
+      );
+      adjustment = assessment.adjustment;
     } catch (err) {
       log(`[scoring] manual stage 2 failed for ${row.id}: ${String(err)}`);
-      return { ok: false, reason: "failed", message: `Claude couldn't assess it: ${String(err).slice(0, 200)}` };
+      const detail = err instanceof Error ? err.message : String(err);
+      return { ok: false, reason: "failed", message: `Claude couldn't assess it: ${detail.slice(0, 200)}` };
     }
   }
 
@@ -564,9 +595,9 @@ export async function rescoreListings(opts: RescoreOptions = {}): Promise<Rescor
     let client = opts.llmClient;
     if (!client) {
       try {
-        client = createAnthropicClient();
+        client = createScoringClient();
       } catch (err) {
-        // No API key configured: cached assessments still apply, no new calls.
+        // No token configured: cached assessments still apply, no new calls.
         log(`[scoring] stage 2 client unavailable (${String(err)}); using cache only`);
       }
     }

@@ -631,8 +631,8 @@ function LlmSection({ detail, onAssessed }: { detail: ListingDetail; onAssessed:
               : "Run Claude assessment"}
           </button>
           <p id="llm-cost-note" className="text-subhead text-faint">
-            One call on your API key, a fraction of a cent. It&apos;s kept for this posting&apos;s text and moves
-            the score by at most ±15.
+            One short call on your Claude plan. It&apos;s kept for this posting&apos;s text and moves the score by
+            at most ±15.
           </p>
           {state.status === "error" && (
             <p className="rounded-lg bg-warn/10 px-2.5 py-1.5 text-callout text-warn" role="alert">

@@ -19,7 +19,6 @@ const SECRET_ENV = {
   CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat-test",
   ANTHROPIC_API_KEY: "sk-ant-ambient",
   ANTHROPIC_AUTH_TOKEN: "bearer",
-  SCORING_ANTHROPIC_API_KEY: "sk-ant-scoring",
   DATABASE_URL: "postgres://secret",
   SMTP_PASS: "hunter2",
 };
@@ -110,12 +109,12 @@ describe("buildDraftEnv — the allowlisted environment", () => {
     expect(env.CLAUDE_CODE_DISABLE_ATTACHMENTS).toBe("1");
   });
 
-  it("never carries an Anthropic API key, bearer token, the scoring key or app secrets", () => {
+  it("never carries an Anthropic API key, bearer token or app secrets", () => {
     const env = buildDraftEnv(SECRET_ENV, "/tmp/x");
-    for (const key of ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "SCORING_ANTHROPIC_API_KEY", "DATABASE_URL", "SMTP_PASS"]) {
+    for (const key of ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "DATABASE_URL", "SMTP_PASS"]) {
       expect(env, key).not.toHaveProperty(key);
     }
-    expect(JSON.stringify(env)).not.toMatch(/sk-ant-ambient|sk-ant-scoring|hunter2|postgres:/);
+    expect(JSON.stringify(env)).not.toMatch(/sk-ant-ambient|hunter2|postgres:/);
   });
 
   it("refuses without a subscription token", () => {
@@ -184,6 +183,33 @@ describe("createDraftClient", () => {
     const err = await client.complete({ system: "S", prompt: "P" }).catch((e) => e);
     expect(err).toMatchObject({ kind: "UsageLimited" });
     expect((err as DraftClientError).resetsAt).toEqual(new Date(1_790_000_000_000));
+  });
+
+  it("takes the model and output cap per call, and thinking per client", async () => {
+    const seen: Array<{ prompt: string; options?: Options }> = [];
+    const client = createDraftClient({ env, thinking: { type: "disabled" }, queryImpl: fake([success("ok")], seen) });
+    await client.complete({ system: "S", prompt: "P", model: "claude-haiku-4-5", maxOutputTokens: 512 });
+    await client.complete({ system: "S", prompt: "P" });
+    expect(seen[0].options).toMatchObject({ model: "claude-haiku-4-5", thinking: { type: "disabled" } });
+    expect(seen[0].options?.env?.CLAUDE_CODE_MAX_OUTPUT_TOKENS).toBe("512");
+    expect(seen[1].options?.model).toBe("claude-sonnet-5");
+    expect(seen[1].options?.env).not.toHaveProperty("CLAUDE_CODE_MAX_OUTPUT_TOKENS");
+  });
+
+  it("reports plan usage when Claude does, counting paid extra usage as all of it", async () => {
+    const used: number[] = [];
+    const client = createDraftClient({
+      env,
+      onPlanUsage: (share) => used.push(share),
+      queryImpl: fake([
+        { type: "rate_limit_event", rate_limit_info: { status: "allowed" } },
+        { type: "rate_limit_event", rate_limit_info: { status: "allowed_warning", utilization: 0.92 } },
+        { type: "rate_limit_event", rate_limit_info: { status: "allowed", isUsingOverage: true } },
+        success("ok"),
+      ] as never),
+    });
+    await client.complete({ system: "S", prompt: "P" });
+    expect(used).toEqual([0.92, 1]);
   });
 
   it("ignores an allowed / warning rate-limit event", async () => {
