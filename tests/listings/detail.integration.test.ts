@@ -91,6 +91,7 @@ describe.skipIf(!hasDb)("loadListingDetail (integration)", () => {
       "location",
       "freshness",
       "deadlineUrgency",
+      "pay",
     ]);
     const sum = d.components.reduce((s, c) => s + c.contribution, 0);
     // Contributions are shown to 1dp, so allow rounding slack.

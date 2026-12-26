@@ -38,7 +38,12 @@ model Company {
   name           String
   normalizedName String    @unique
   faangPlus      Boolean   @default(false) // from Simplify README 🔥 set
-  tierOverride   Int? // manual tier (1–4); beats faangPlus
+  tierOverride   Int? // manual tier (1–5); beats everything below
+  /// How good the company is for a software engineer, 1 (best) to 5, as rated
+  /// by Claude (lib/scoring/company.ts), and why. Null until it has been asked.
+  sweTier        Int?
+  sweTierNote    String?
+  sweTierKey     String? // which model and prompt rated it
   listings       Listing[]
   /// A company can exist for contacts alone (no listings yet). Ingestion
   /// upserts by normalizedName, so later listings attach to the same row.
@@ -175,6 +180,10 @@ model LlmAssessment {
   adjustment Int // −15..+15
   rationale  String // one sentence
   model      String
+  /// Which question this answers: the model, effort, prompt and candidate
+  /// (assessmentKey in lib/scoring/llm.ts). Null for assessments saved before
+  /// this was recorded. A re-read replaces those whose key isn't the current one.
+  promptKey  String?
   createdAt  DateTime @default(now())
 
   @@unique([listingId, textHash])

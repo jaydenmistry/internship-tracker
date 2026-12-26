@@ -8,6 +8,7 @@
  */
 
 import { COMPONENT_NAMES, type ComponentName, type ScoringConfig } from "@/lib/scoring/config";
+import { parsePay } from "@/lib/scoring/pay";
 
 /**
  * Bump whenever a change here would produce different scores for unchanged
@@ -16,7 +17,7 @@ import { COMPONENT_NAMES, type ComponentName, type ScoringConfig } from "@/lib/s
  * on its old score. (Forgetting to bump is not fatal — the time-based
  * staleness window in rescore.ts re-scores everything within a day anyway.)
  */
-export const SCORING_ENGINE_VERSION = 4;
+export const SCORING_ENGINE_VERSION = 5;
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -31,11 +32,20 @@ export interface ScoringInput {
   remote: boolean;
   degrees: string[];
   sponsorship: string | null;
+  /** Pay as the source gives it, e.g. "$58-$70/hr". */
+  salary: string | null;
   postedAt: Date | null;
   deadline: Date | null;
   likelyClosed: boolean;
   terms: string[];
-  company: { name: string; faangPlus: boolean; tierOverride: number | null };
+  company: {
+    name: string;
+    faangPlus: boolean;
+    tierOverride: number | null;
+    /** Claude's 1–5 rating of the company for a software engineer, and why (lib/scoring/company.ts). */
+    sweTier: number | null;
+    sweTierNote: string | null;
+  };
 }
 
 /**
@@ -185,13 +195,16 @@ function scoreRoleType(input: ScoringInput, config: ScoringConfig): ComponentSco
 
 function scoreCompanyTier(input: ScoringInput, config: ScoringConfig): ComponentScore {
   const cfg = config.companyTier;
-  const { faangPlus, tierOverride } = input.company;
+  const { faangPlus, tierOverride, sweTier, sweTierNote } = input.company;
 
   let tier: number;
   let source: string;
   if (tierOverride !== null) {
     tier = tierOverride;
     source = "manual tier override";
+  } else if (sweTier !== null) {
+    tier = sweTier;
+    source = `rated by Claude${sweTierNote ? `: ${sweTierNote}` : ""}`;
   } else if (faangPlus) {
     tier = cfg.faangPlusTier;
     source = "FAANG+ flag";
@@ -291,16 +304,28 @@ function scoreDeadlineUrgency(
   ]);
 }
 
+function scorePay(input: ScoringInput, config: ScoringConfig): ComponentScore {
+  const cfg = config.pay;
+  const pay = parsePay(input.salary, input.postingText);
+  if (pay === null) {
+    return component(cfg.missingFraction * cfg.maxPoints, cfg.maxPoints, [cfg.missingLabel]);
+  }
+  const fraction = (pay.hourly - cfg.hourlyAtZero) / (cfg.hourlyAtFull - cfg.hourlyAtZero);
+  return component(Math.max(0, Math.min(1, fraction)) * cfg.maxPoints, cfg.maxPoints, [
+    `about $${Math.round(pay.hourly)}/hr (${quote(pay.matched)})`,
+  ]);
+}
+
 // ---------------------------------------------------------------------------
 // Disqualifiers
 // ---------------------------------------------------------------------------
 
 /**
- * Graduate-student and new-grad roles, read from the title alone. Kept apart
- * from `advancedDegreeReasons` on purpose: sources tag a "Graduate Research
- * Assistant" with degrees ["Bachelor's"] — the degree you must already hold —
- * so that function's bachelor exemption would wave it through. Here only the
- * title itself can exempt a listing ("Undergraduate / Graduate …", "BS/MS").
+ * PhD, MBA and new-grad roles, read from the title alone. Kept apart from
+ * `advancedDegreeReasons` on purpose: sources tag graduate roles with degrees
+ * ["Bachelor's"] — the degree you must already hold — so that function's
+ * bachelor exemption would wave them through. Here only the title itself can
+ * exempt a listing ("BS/MS/PhD", "MS/PhD").
  */
 function titleLevelReasons(input: ScoringInput, config: ScoringConfig): string[] {
   const cfg = config.disqualifiers.titleLevel;
@@ -318,13 +343,13 @@ function advancedDegreeReasons(input: ScoringInput, config: ScoringConfig): stri
   const cfg = config.disqualifiers.advancedDegrees;
   const reasons: string[] = [];
 
-  // 1. Structured degrees[]. Sources list the degrees a posting ACCEPTS, so a
-  //    bachelor-level entry means undergrads qualify — not a disqualifier.
-  const bachelorsAccepted =
-    cfg.bachelorsExempt && input.degrees.some((d) => matchesAny(d, cfg.bachelorPatterns));
-  if (bachelorsAccepted) {
-    // Structured source data saying undergrads are accepted outranks any regex
-    // over prose, so the posting-text pass below is skipped entirely too.
+  // 1. Structured degrees[]. Sources list the degrees a posting ACCEPTS, so an
+  //    entry the user has (or is about to start) means they qualify — not a
+  //    disqualifier.
+  const open = [...(cfg.bachelorsExempt ? cfg.bachelorPatterns : []), ...(cfg.mastersPatterns ?? [])];
+  if (input.degrees.some((d) => matchesAny(d, open))) {
+    // Structured source data saying so outranks any regex over prose, so the
+    // posting-text pass below is skipped entirely too.
     return reasons;
   }
 
@@ -384,6 +409,7 @@ export function scoreListing(
     location: scoreLocation(input, config),
     freshness: scoreFreshness(input, config, now),
     deadlineUrgency: scoreDeadlineUrgency(input, config, now),
+    pay: scorePay(input, config),
   };
 
   const disqualifyReasons: string[] = [

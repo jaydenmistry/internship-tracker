@@ -518,7 +518,7 @@ learn your voice."
 - **The env allowlist has fixed flags added.** `CLAUDE_CODE_DISABLE_ATTACHMENTS`
   and `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` are set to constant values, so
   they add no way for anything to be inherited.
-- **The SDK is pinned at `0.3.283`.** A test fails if `package.json` drifts
+- **The SDK is pinned at `0.3.358`.** A test fails if `package.json` drifts
   from `AGENT_SDK_VERSION`.
 - **Policy, as checked 2026-09-25.** The Agent SDK docs say: "Unless
   previously approved, Anthropic does not allow third party developers to

@@ -3,6 +3,7 @@ import { createServer } from "node:http";
 import cron from "node-cron";
 import { prisma } from "@/lib/db";
 import { runFullCycle, type CycleSummary } from "@/lib/cycle";
+import { requestReread, rescoreListings } from "@/lib/scoring/rescore";
 import { sendAlerts, summarize } from "@/lib/alerts/send";
 import type { AlertKind } from "@/lib/alerts/types";
 import { assertNoAmbientAnthropicCredentials, reportBadAppUrl, reportMissingClaudeToken } from "@/lib/env-guard";
@@ -86,6 +87,30 @@ async function ingest(trigger: string): Promise<CycleSummary> {
   }
 }
 
+/**
+ * One scoring pass with no call cap, to get through a re-read in one go instead
+ * of a capped share per cycle. It still stops near the plan's limit; the cycles
+ * after it pick up what is left. Shares the cycle's lock: both rescore the
+ * whole catalog.
+ */
+async function reread(): Promise<void> {
+  running = true;
+  console.log("[worker] re-read started");
+  try {
+    const summary = await rescoreListings({ maxLlmCalls: Number.POSITIVE_INFINITY });
+    // The refresh button waits for this to change. No summary: nothing was ingested.
+    lastRun = { at: new Date().toISOString(), summary: null };
+    console.log(
+      `[worker] re-read pass finished: ${summary.llmReread} postings re-read, ${summary.llmStale} not replaced, ${summary.llmFailures} failed`,
+    );
+  } catch (err) {
+    lastRun = { at: new Date().toISOString(), summary: null, error: String(err) };
+    throw err;
+  } finally {
+    running = false;
+  }
+}
+
 schedule("ingest", INGEST_CRON, () => {
   ingest("cron").catch((err) => console.error("[worker] scheduled cycle failed:", err));
 });
@@ -94,7 +119,8 @@ schedule("daily digest", DIGEST_CRON, () => void alert("DAILY_DIGEST", "cron"));
 schedule("closing soon", CLOSING_SOON_CRON, () => void alert("CLOSING_SOON", "cron"));
 
 // Internal-only HTTP endpoint (compose network, never exposed via Traefik):
-// the app's "refresh now" button POSTs here.
+// the app's "refresh now" button POSTs /refresh. /reread is run by hand after
+// changing the scoring model or prompt; see docs/DEPLOYMENT.md.
 const server = createServer((req, res) => {
   const respond = (code: number, body: unknown) => {
     res.writeHead(code, { "content-type": "application/json" });
@@ -106,6 +132,18 @@ const server = createServer((req, res) => {
     // Fire and forget; the caller polls /healthz or the IngestRun table.
     ingest("manual").catch((err) => console.error("[worker] manual cycle failed:", err));
     return respond(202, { ok: true, started: true });
+  }
+
+  if (req.method === "POST" && req.url === "/reread") {
+    requestReread()
+      .then(() => {
+        // During a cycle it is only remembered: that cycle's scoring pass, or the next, starts on it.
+        const started = !running;
+        if (started) reread().catch((err) => console.error("[worker] re-read failed:", err));
+        respond(202, { ok: true, started });
+      })
+      .catch((err) => respond(500, { ok: false, error: String(err) }));
+    return;
   }
 
   if (req.method === "GET" && req.url === "/healthz") {

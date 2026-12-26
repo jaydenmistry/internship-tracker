@@ -106,6 +106,7 @@ erDiagram
     string normalizedName UK
     boolean faangPlus
     int tierOverride
+    int sweTier
   }
   Listing {
     string dedupKey "indexed, NOT unique"
@@ -133,6 +134,7 @@ erDiagram
   }
   LlmAssessment {
     string textHash
+    string promptKey
     int adjustment
     string rationale
   }
@@ -211,7 +213,12 @@ plain string with no foreign key.
 - `normalizedName` is unique; listings attach by it.
 - `faangPlus` is only ever *raised* by source data (the Simplify README 🔥 set),
   never lowered, so a company dropping out of the README doesn't lose its tier.
-- `tierOverride` beats `faangPlus` in scoring. There is no UI to set it yet.
+- `sweTier` (1 best – 5) and `sweTierNote` are Claude's rating of the company for
+  a software engineer, made once per company with an open listing by
+  `lib/scoring/company.ts`; `sweTierKey` says which model and prompt made it. A
+  new rating nulls `scoringConfigHash` on the company's listings.
+- In scoring, `tierOverride` beats `sweTier`, which beats `faangPlus`. There is
+  no UI to set `tierOverride` yet.
 
 **Listing** — one canonical row per deduped job posting.
 - **Never deleted.** A listing absent from every source is flagged
@@ -299,6 +306,9 @@ plain string with no foreign key.
   **current** `postingTextHash` applies; older ones are ignored, never re-billed.
 - The adjustment is clamped to `±llm.maxAdjustment` (15) regardless of what the
   model returns.
+- `promptKey` fingerprints the question it answered: model, effort, prompt and
+  candidate (`assessmentKey`). It is null on rows saved before December 2026. An
+  out-of-date key changes nothing until a re-read is asked for.
 
 **Application** — the user's tracking record.
 - `listingId` is optional and unique: a listing has at most one application,
@@ -421,7 +431,7 @@ Networking drafts, letters and assessments run by hand share one
 two-at-a-time limit (`lib/claude/slots.ts`).
 
 **One path to Claude.** Scoring (stage 2), networking drafts and cover letters
-all go through `lib/claude/draftClient.ts`: the Claude Agent SDK `0.3.283`
+all go through `lib/claude/draftClient.ts`: the Claude Agent SDK `0.3.358`
 (pinned exactly), authenticated with `CLAUDE_CODE_OAUTH_TOKEN` from `claude
 setup-token` (one year) and counted against your Claude plan's usage limits.
 The worker and the app both need the token. Scoring used an API key until
@@ -493,7 +503,7 @@ The part most likely to be forgotten. Stage 1 (`runStageOne` in
 - The config part is recomputed on *every* scoring run — the file is re-read
   each time, never cached — so editing weights needs no restart and triggers a
   full rescore on the next run. Key order and whitespace don't count; content does.
-- `SCORING_ENGINE_VERSION` (currently **3**, in `lib/scoring/engine.ts`) must be
+- `SCORING_ENGINE_VERSION` (in `lib/scoring/engine.ts`) must be
   **bumped by hand whenever scoring logic changes**. Without it, a code deploy
   that changes scores would rescore nothing — the config hash can't see code.
   Forgetting is survivable: the max-age reclaim rescores everything within a day.
@@ -547,6 +557,19 @@ The calls share the plan's limits with everything else you use Claude for, so
 stage 2 stops calling for the rest of a run at 90% of a usage window, on paid
 extra usage, on a limit or auth error, or after three failed calls in a row.
 Saved assessments are still applied, and the next run picks up what is left.
+
+**Company ratings** come first of all: before stage 1, companies with an open
+listing and no `sweTier` are rated, 40 to a call. A failed call leaves the
+default tier in place and is tried again next run.
+
+**Re-reading.** A new model, prompt or candidate doesn't touch saved
+assessments. `POST /reread` on the worker writes the `scoring.reread` setting,
+with the `promptKey` it is for, and starts a scoring pass with no call cap. While
+the setting exists and its key is still the current one, every scoring run
+replaces out-of-date assessments (and company ratings) after its new postings,
+highest rule score first. The run that has tried them all deletes it. An old
+assessment stays in use until its replacement is saved, so a re-read cut short by
+the plan's limit loses nothing.
 
 **Ranks** are recomputed at the end of every `rescoreListings` call, except the
 cycle's provisional pass (`updateRanks: false`) — ranking half-scored listings
@@ -661,19 +684,23 @@ run. Any content change rescores the whole catalog on the next run.
   first part of the resume-matching vocabulary.
 - `roleType.classes` — ranked role classes; **first match wins, array order is
   specificity, not value**. Reorder to retune.
-- `companyTier`, `location`, `freshness` (half-life), `deadlineUrgency` (window).
-- `disqualifiers` — advanced degrees (with the bachelor's exemption),
-  title level (graduate, Master's, PhD, MBA and new-grad roles, read from the
-  title alone so a `["Bachelor's"]` degree tag can't exempt them; a title that
-  also names undergrads or a bachelor's is exempt), blocked countries, closed.
+- `companyTier` (points per tier), `location`, `freshness` (half-life),
+  `deadlineUrgency` (window), `pay` (the hourly rates that earn nothing and
+  everything).
+- `disqualifiers` — advanced degrees (a posting that accepts a bachelor's or,
+  through `mastersPatterns`, a master's is exempt), title level (PhD, MBA and
+  new-grad roles, read from the title alone so a `["Bachelor's"]` degree tag
+  can't exempt them; a title that also names undergrads, a bachelor's or a
+  master's is exempt), blocked countries, closed.
 - `thresholds.detailFetchMin` — **measured on `gateScore`**, not the displayed
   score. Currently 35, which covers nearly every open listing. Raise it if
   fetch volume becomes a problem.
 - `thresholds.llmMin` — measured on `ruleScore`. Currently 40. Gates only new
   Claude calls; saved assessments re-apply below it.
-- `llm.*` — enabled, model, max adjustment, and text/rationale/token caps.
-  Thinking is always off and there is no temperature setting; the comment on
-  `createScoringClient` in `lib/scoring/llm.ts` has the measurements behind that.
+- `llm.*` — enabled, model, effort, max adjustment, text/rationale/token caps,
+  and `candidate`: who the score is for. The comment on `createScoringClient` in
+  `lib/scoring/llm.ts` has the measurements behind the model and the prompt.
+  Private details go in `config/candidate.private.txt`, read on every run too.
 
 **`SCORING_ENGINE_VERSION` in `lib/scoring/engine.ts` — code, needs a deploy.**
 Bump it when scoring logic changes (see above).
@@ -694,7 +721,7 @@ that are read on every call. `.env.example` documents them all.
 | `AUTH_LOGOUT_URL` | app | Optional. Authelia's logout URL for the header link; unset ⇒ no link |
 | `SHADOW_DATABASE_URL` | Prisma CLI only | `migrate dev/diff` locally |
 | `INGEST_CRON` | worker | Cycle schedule |
-| `WORKER_PORT` | worker | Internal `/refresh` + `/healthz` |
+| `WORKER_PORT` | worker | Internal `/refresh`, `/reread` + `/healthz` |
 | `USER_AGENT_CONTACT` | worker | Contact in the scraper User-Agent |
 | `RAW_RETENTION_DAYS` | worker | Raw payload retention |
 | `DETAIL_REFETCH_DAYS` | worker | Re-fetch posting pages after N days |
@@ -757,6 +784,7 @@ lib/
                            postings are kept) + store.ts (the JobBoard watchlist)
     detail/                posting-page fetchers (Greenhouse, Lever, Ashby, Workday, Oracle Cloud,
                            Workable, generic) + robots/rate-limit/SSRF guard
+    terms.ts               the internship terms that are kept
     normalize.ts           company/title/location normalization, dedupKey, req ids
     dedupe.ts              merge decision + hard guard
     pipeline.ts            ingest, upsert, likely-closed, detail stage, pruning
@@ -767,8 +795,10 @@ lib/
   scoring/
     config.ts              loads + validates + hashes scoring.json
     engine.ts              pure stage-1 scorer + disqualifiers; SCORING_ENGINE_VERSION
+    pay.ts                 pure: pay as dollars per hour, from a field or posting text
+    company.ts             Claude's 1–5 rating of each company, and saving it
     llm.ts                 stage-2 Claude call (plain JSON, Zod-checked, clamped)
-    rescore.ts             persistence: stage 1, stage 2, ranks, raw-SQL schema guard
+    rescore.ts             persistence: ratings, stage 1, stage 2, re-read, ranks
   listings/                table read model, detail read model, row mutations, facets, saved views
   applications/            import parse/match, commit, tracker + dashboard, CSV;
                            progress.ts = total/today/streak, weekly goal (Setting
@@ -794,7 +824,7 @@ lib/
     data.ts                candidate queries + recent-alert list
     send.ts                build → drop already-sent → send → record AlertLog
     channels/              discord webhook, smtp email (injectable transports)
-worker/index.ts            node-cron (cycle, digest, closing-soon) + /refresh, /healthz
+worker/index.ts            node-cron (cycle, digest, closing-soon) + /refresh, /reread, /healthz
 prisma/                    schema.prisma + migrations
 config/scoring.json        every scoring weight, pattern and threshold
 tests/                     Vitest; mirrors lib/; fixtures/ are real captured payloads

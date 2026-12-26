@@ -20,7 +20,7 @@ import type { Options, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
  */
 
 /** Pinned exactly in package.json; option names change between versions. */
-export const AGENT_SDK_VERSION = "0.3.283";
+export const AGENT_SDK_VERSION = "0.3.358";
 
 export const DEFAULT_DRAFT_MODEL = "claude-sonnet-5";
 export const DEFAULT_DRAFT_TIMEOUT_MS = 90_000;
@@ -41,6 +41,11 @@ export class DraftClientError extends Error {
     super(message);
     this.name = "DraftClientError";
   }
+}
+
+/** The token or the plan is the problem, so every other call would fail too. */
+export function isAccountProblem(err: unknown): boolean {
+  return err instanceof DraftClientError && (err.kind === "NotAuthenticated" || err.kind === "UsageLimited");
 }
 
 // ---------------------------------------------------------------------------
@@ -68,7 +73,7 @@ export const DRAFT_ENV_HARDENING = {
 export function buildDraftEnv(
   source: Readonly<Record<string, string | undefined>>,
   configDir: string,
-  maxOutputTokens?: number,
+  call: Pick<DraftRequest, "maxOutputTokens"> & Pick<DraftClientOptions, "cachePrompt"> = {},
 ): Record<string, string> {
   const token = (source.CLAUDE_CODE_OAUTH_TOKEN ?? "").trim();
   if (token === "") throw new DraftClientError("NotAuthenticated", "CLAUDE_CODE_OAUTH_TOKEN is not set");
@@ -81,7 +86,8 @@ export function buildDraftEnv(
     CLAUDE_CONFIG_DIR: configDir,
     CLAUDE_CODE_OAUTH_TOKEN: token,
     ...DRAFT_ENV_HARDENING,
-    ...(maxOutputTokens ? { CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(maxOutputTokens) } : {}),
+    ...(call.maxOutputTokens ? { CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(call.maxOutputTokens) } : {}),
+    ...(call.cachePrompt === false ? { DISABLE_PROMPT_CACHING: "1" } : {}),
   };
 }
 
@@ -91,7 +97,7 @@ export interface QueryOptionsInput {
   /** An empty directory: the session's working directory. */
   cwd: string;
   env: Record<string, string>;
-  thinking?: Options["thinking"];
+  effort?: Options["effort"];
   abortController?: AbortController;
 }
 
@@ -134,7 +140,7 @@ export function buildQueryOptions(input: QueryOptionsInput): Options {
     persistSession: false,
     cwd: input.cwd,
     env: input.env,
-    ...(input.thinking ? { thinking: input.thinking } : {}),
+    ...(input.effort ? { effort: input.effort } : {}),
     ...(input.abortController ? { abortController: input.abortController } : {}),
   };
 }
@@ -148,6 +154,9 @@ export interface DraftRequest {
   prompt: string;
   /** Overrides the client's model for this call. */
   model?: string;
+  /** How hard the model thinks. Omitted: the model's own default. */
+  effort?: Options["effort"];
+  /** Caps the reply, the model's thinking included. */
   maxOutputTokens?: number;
 }
 
@@ -161,8 +170,8 @@ type QueryFn = (params: { prompt: string; options?: Options }) => AsyncIterable<
 export interface DraftClientOptions {
   model?: string;
   timeoutMs?: number;
-  /** Omitted: the model's own default. */
-  thinking?: Options["thinking"];
+  /** false when no two calls share a long opening: a cache would be written, at extra cost, and never read. */
+  cachePrompt?: boolean;
   /**
    * Called with the share (0–1) of a plan usage window that is gone, when
    * Claude reports it — it only does near the limit. Paid extra usage is 1.
@@ -213,8 +222,11 @@ export function createDraftClient(opts: DraftClientOptions = {}): DraftClient {
           model: req.model ?? model,
           systemPrompt: req.system,
           cwd,
-          env: buildDraftEnv(sourceEnv, configDir, req.maxOutputTokens),
-          thinking: opts.thinking,
+          env: buildDraftEnv(sourceEnv, configDir, {
+            maxOutputTokens: req.maxOutputTokens,
+            cachePrompt: opts.cachePrompt,
+          }),
+          effort: req.effort,
           abortController,
         });
         const query: QueryFn = opts.queryImpl ?? (await import("@anthropic-ai/claude-agent-sdk")).query;
@@ -225,7 +237,13 @@ export function createDraftClient(opts: DraftClientOptions = {}): DraftClient {
             const used = msg.rate_limit_info.isUsingOverage ? 1 : msg.rate_limit_info.utilization;
             if (used !== undefined) opts.onPlanUsage?.(used);
           }
-          if (msg.type === "rate_limit_event" && msg.rate_limit_info.status === "rejected") {
+          // On paid extra usage "rejected" is about the plan's own allowance:
+          // the call still goes through, so its answer is kept.
+          if (
+            msg.type === "rate_limit_event" &&
+            msg.rate_limit_info.status === "rejected" &&
+            !msg.rate_limit_info.isUsingOverage
+          ) {
             const at = msg.rate_limit_info.resetsAt;
             limit = new DraftClientError(
               "UsageLimited",
@@ -244,8 +262,11 @@ export function createDraftClient(opts: DraftClientOptions = {}): DraftClient {
             if (msg.subtype !== "success" || msg.is_error) {
               throw new DraftClientError(
                 "BadOutput",
-                `Claude didn't finish (${msg.subtype}${
-                  "errors" in msg && msg.errors.length ? `: ${msg.errors.join("; ").slice(0, 300)}` : ""
+                // An API error arrives as subtype "success" with the reason in `result`.
+                `Claude didn't finish (${
+                  msg.subtype === "success"
+                    ? msg.result.slice(0, 300)
+                    : `${msg.subtype}${msg.errors.length ? `: ${msg.errors.join("; ").slice(0, 300)}` : ""}`
                 }).`,
               );
             }

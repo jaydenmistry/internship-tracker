@@ -14,6 +14,16 @@ const NOW = new Date("2026-09-19T12:00:00Z");
  * Title carries no tracked skill token on purpose ("Backend" IS one), so this
  * models the common case: a listing whose techFit is genuinely unknown.
  */
+/** A company nobody has rated yet, unless `overrides` says otherwise. */
+const company = (name: string, overrides: Partial<ScoringInput["company"]> = {}): ScoringInput["company"] => ({
+  name,
+  faangPlus: false,
+  tierOverride: null,
+  sweTier: null,
+  sweTierNote: null,
+  ...overrides,
+});
+
 function input(overrides: Partial<ScoringInput> = {}): ScoringInput {
   return {
     title: "Software Engineer Intern",
@@ -24,11 +34,12 @@ function input(overrides: Partial<ScoringInput> = {}): ScoringInput {
     remote: false,
     degrees: [],
     sponsorship: null,
+    salary: null,
     postedAt: new Date("2026-09-09T00:00:00Z"),
     deadline: null,
     likelyClosed: false,
     terms: ["Summer 2027"],
-    company: { name: "Stripe", faangPlus: true, tierOverride: null },
+    company: company("Stripe", { faangPlus: true }),
     ...overrides,
   };
 }
@@ -52,7 +63,7 @@ describe("gateScore", () => {
     const r = scoreListing(
       input({
         locations: ["Seattle, WA"],
-        company: { name: "Acme", faangPlus: false, tierOverride: null },
+        company: company("Acme"),
       }),
       config,
       NOW,
@@ -93,7 +104,7 @@ describe("gateScore", () => {
       input({
         title: "IT Support Intern",
         locations: ["Boise, ID"],
-        company: { name: "Anon Corp", faangPlus: false, tierOverride: null },
+        company: company("Anon Corp"),
         postedAt: new Date("2026-06-01T00:00:00Z"),
       }),
       config,

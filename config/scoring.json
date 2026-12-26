@@ -9,10 +9,11 @@
   "weights": {
     "techFit": 30,
     "roleType": 22,
-    "companyTier": 14,
+    "companyTier": 20,
     "location": 16,
     "freshness": 12,
-    "deadlineUrgency": 6
+    "deadlineUrgency": 6,
+    "pay": 5
   },
   "techFit": {
     "maxPoints": 100,
@@ -256,6 +257,7 @@
     ]
   },
   "companyTier": {
+    "_comment": "How good the company is for a software engineer. Claude rates each company once, 1 to 5 (lib/scoring/company.ts); a tier set by hand (Company.tierOverride) wins over that, and the FAANG+ flag or defaultTier stands in until a company is rated.",
     "maxPoints": 100,
     "faangPlusTier": 1,
     "defaultTier": 3,
@@ -345,14 +347,23 @@
     "pastFraction": 0.0,
     "missingFraction": 0.0
   },
+  "pay": {
+    "_comment": "Pay as dollars per hour, read from the source's pay field or the posting (lib/scoring/pay.ts); salaries are divided by 2080 hours. missingFraction is the middle of the scale, so a posting that doesn't state its pay neither gains nor loses. In December 2026 the software internships that did state it had a median of $43.",
+    "maxPoints": 100,
+    "hourlyAtZero": 20,
+    "hourlyAtFull": 65,
+    "missingFraction": 0.5,
+    "missingLabel": "pay not listed"
+  },
   "disqualifiers": {
     "advancedDegrees": {
       "reasonPrefix": "requires",
       "bachelorsExempt": true,
       "bachelorsExemptNote": "Sources list degrees[] as the set of ACCEPTED degrees (Simplify emits [\"Bachelor's\",\"Master's\",\"MBA\",\"PhD\"] for a role open to undergrads). When a bachelor-level entry is present the posting accepts undergrads, so it is NOT disqualified.",
       "bachelorPatterns": ["\\bbachelor'?s?\\b", "\\bb\\.?s\\.?\\b", "\\bb\\.?a\\.?\\b", "\\bundergraduate\\b"],
+      "mastersNote": "You start a master's in Fall 2027, so a posting that accepts master's students is open to you too. Whether one that wants them enrolled sooner will take you is for Claude to judge from the posting.",
+      "mastersPatterns": ["\\bmaster'?s?\\b", "\\bm\\.?s\\.?\\b", "\\bm\\.?sc\\.?\\b", "\\bm\\.?eng\\.?\\b"],
       "degrees": [
-        { "id": "masters", "reason": "requires Master's degree", "patterns": ["\\bmaster'?s?\\b", "\\bm\\.?s\\.?\\b", "\\bm\\.?sc\\.?\\b", "\\bm\\.?eng\\.?\\b"] },
         { "id": "phd", "reason": "requires PhD", "patterns": ["\\bph\\.?\\s?d\\.?\\b", "\\bdoctoral\\b", "\\bdoctorate\\b"] },
         { "id": "mba", "reason": "requires MBA", "patterns": ["\\bm\\.?b\\.?a\\.?\\b"] },
         { "id": "jd", "reason": "requires JD", "patterns": ["\\bj\\.?d\\.?\\b", "\\bjuris\\s+doctor\\b"] },
@@ -363,46 +374,37 @@
         { "id": "pharmd", "reason": "requires PharmD", "patterns": ["\\bpharm\\.?\\s?d\\.?\\b"] }
       ],
       "textPatterns": [
-        { "pattern": "master'?s?(?:\\s+degree)?\\s+(?:is\\s+)?required", "reason": "requires Master's degree" },
         { "pattern": "ph\\.?\\s?d\\.?(?:\\s+degree)?\\s+(?:is\\s+)?required", "reason": "requires PhD" },
         { "pattern": "mba(?:\\s+degree)?\\s+(?:is\\s+)?required", "reason": "requires MBA" },
-        { "pattern": "graduate\\s+degree\\s+(?:is\\s+)?required", "reason": "requires a graduate degree" },
-        { "pattern": "requires?\\s+(?:a\\s+|an\\s+)?(?:master'?s?|ph\\.?\\s?d\\.?|mba)(?:\\s+degree)?", "reason": "requires an advanced degree" },
-        { "pattern": "currently\\s+pursuing\\s+(?:a\\s+|an\\s+)?(?:master'?s?|ph\\.?\\s?d\\.?|mba|graduate\\s+degree)", "reason": "for students pursuing an advanced degree" },
-        { "pattern": "must\\s+be\\s+(?:currently\\s+)?(?:enrolled\\s+in|pursuing)\\s+(?:a\\s+|an\\s+)?(?:master'?s?|ph\\.?\\s?d\\.?|graduate)", "reason": "for students pursuing an advanced degree" },
-        { "pattern": "(?:master'?s?|ph\\.?\\s?d\\.?)\\s+(?:students?|candidates?)\\s+only", "reason": "advanced-degree students only" },
-        { "pattern": "open\\s+(?:only\\s+)?to\\s+(?:master'?s?|ph\\.?\\s?d\\.?|graduate)\\s+students?", "reason": "advanced-degree students only" }
+        { "pattern": "requires?\\s+(?:a\\s+|an\\s+)?(?:ph\\.?\\s?d\\.?|mba)(?:\\s+degree)?", "reason": "requires a PhD or MBA" },
+        { "pattern": "currently\\s+pursuing\\s+(?:a\\s+|an\\s+)?(?:ph\\.?\\s?d\\.?|mba)", "reason": "for PhD or MBA students" },
+        { "pattern": "must\\s+be\\s+(?:currently\\s+)?(?:enrolled\\s+in|pursuing)\\s+(?:a\\s+|an\\s+)?(?:ph\\.?\\s?d\\.?|mba)", "reason": "for PhD or MBA students" },
+        { "pattern": "ph\\.?\\s?d\\.?\\s+(?:students?|candidates?)\\s+only", "reason": "PhD students only" },
+        { "pattern": "open\\s+(?:only\\s+)?to\\s+ph\\.?\\s?d\\.?\\s+students?", "reason": "PhD students only" }
       ],
       "textExemptPatterns": [
         "bachelor'?s?[^.]{0,80}\\bor\\b[^.]{0,40}(?:master'?s?|ph\\.?\\s?d\\.?)",
         "(?:master'?s?|ph\\.?\\s?d\\.?)[^.]{0,80}\\bor\\b[^.]{0,40}bachelor'?s?",
         "bachelor'?s?[^.]{0,40}[,/]\\s*(?:master'?s?|ph\\.?\\s?d\\.?)",
-        "(?:bachelor'?s?|undergraduate)[^.]{0,60}\\b(?:and|or)\\s+(?:above|higher)\\b"
+        "(?:bachelor'?s?|undergraduate)[^.]{0,60}\\b(?:and|or)\\s+(?:above|higher)\\b",
+        "\\bmaster[’']?s\\b",
+        "\\bm\\.?s\\.?c?\\.?\\s*(?:/|,|or\\b|and\\b)\\s*ph",
+        "ph\\.?\\s?d\\.?\\s*(?:/|,|or\\b|and\\b)\\s*(?:an?\\s+)?m\\.?s\\.?(?![a-z])"
       ]
     },
     "titleLevel": {
-      "notes": "Disqualifies by the job TITLE, independently of degrees[]. Sources tag graduate roles with [\"Bachelor's\"] because a bachelor's is the degree you must already HOLD, so the advancedDegrees bachelor exemption would let them through. A title that also names undergrads or a bachelor's (\"Undergraduate / Graduate Research Intern\", \"BS/MS/PhD\") is open to undergrads and exempt. Rules are checked in order; every matching rule adds its reason. Note \\bgraduate\\b does not match inside \"undergraduate\" (no word boundary there).",
+      "notes": "Disqualifies by the job TITLE, independently of degrees[]. Sources tag graduate roles with [\"Bachelor's\"] because a bachelor's is the degree you must already HOLD, so the advancedDegrees bachelor exemption would let them through. A title that also names undergrads, a bachelor's or a master's (\"BS/MS/PhD\", \"MS/PhD\") is open to you and exempt. Titles for graduate or master's students are not ruled out: you start a master's in Fall 2027. Rules are checked in order; every matching rule adds its reason.",
       "exemptPatterns": [
         "\\bundergrad(?:uate)?s?\\b",
         "\\bbachelor[’']?s?\\b",
         "\\bb\\.?s\\.?\\s*/",
         "\\bb\\.?s\\.?\\s*(?:,|or\\b|and\\b|&)",
-        "(?:[/,&]|\\bor|\\band)\\s*b\\.?s\\.?(?![a-z])"
+        "(?:[/,&]|\\bor|\\band)\\s*b\\.?s\\.?(?![a-z])",
+        "\\bmaster[’']?s\\b",
+        "\\bm\\.?s\\.?\\s*(?:/|,|or\\b|and\\b|&)",
+        "(?:[/,&]|\\bor|\\band)\\s*m\\.?s\\.?(?![a-z])"
       ],
       "rules": [
-        {
-          "id": "graduate",
-          "reason": "for graduate students",
-          "patterns": [
-            "\\bgraduate\\b(?!\\s+(?:by|in|between|before|after|from)\\b)",
-            "\\bgrad\\s+(?:students?|interns?(?:hip)?|research(?:ers?)?)\\b"
-          ]
-        },
-        {
-          "id": "masters",
-          "reason": "for Master's students",
-          "patterns": ["\\bmaster[’']?s\\b", "\\bmaster\\s+students?\\b"]
-        },
         {
           "id": "phd",
           "reason": "for PhD students",
@@ -438,12 +440,21 @@
     "llmMin": 40
   },
   "llm": {
-    "_comment": "Runs on the Claude subscription with thinking off (lib/scoring/llm.ts says why), so pick a model that allows that.",
+    "_comment": "Claude's pass, on the subscription (lib/scoring/llm.ts). Changing the model, the effort or the candidate's details changes the answers, but saved assessments stay until a re-read is asked for: see docs/DEPLOYMENT.md. Scoring sends an effort level, which Haiku 4.5 doesn't take.",
     "enabled": true,
-    "model": "claude-haiku-4-5",
+    "model": "claude-sonnet-5-6",
+    "effort": "low",
+    "_candidate": "Who the score is for, and what they can take. This repo is public: anything private (citizenship, clearance) goes in config/candidate.private.txt, which git ignores and which is added to this.",
+    "candidate": [
+      "A computer science student at the University of Georgia (UGA), based in the US and looking for work there.",
+      "They finish their bachelor's in Spring 2027 (May) and start a master's in computer science in Fall 2027. Its end date isn't decided: anywhere from Spring 2028 to Spring 2029.",
+      "So they are a student now and will be one after each internship: they meet \"enrolled in a degree program\" and \"returning to school\". A role that wants enrolled master's students sooner than Fall 2027 is one to check, since many take incoming ones.",
+      "They want software engineering internships for Summer 2027 most of all, and also for Fall 2027, Spring 2028 and Summer 2028, during the master's.",
+      "Their focus is backend, infrastructure, distributed systems and security. They are comfortable in Go, TypeScript, Python, C/C++, Docker, Kubernetes, AWS and Linux."
+    ],
     "maxAdjustment": 15,
     "maxPostingTextChars": 6000,
     "maxRationaleChars": 300,
-    "maxTokens": 512
+    "maxTokens": 4096
   }
 }

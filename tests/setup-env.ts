@@ -8,3 +8,7 @@ import { resolveTestDatabase } from "./db-url";
 // reach the development database. Integration tests self-skip on "".
 const db = resolveTestDatabase(process.env);
 process.env.DATABASE_URL = db.ok ? db.url : "";
+
+// Same for the Claude token: a test that forgets to fake Claude is refused as
+// "not connected" instead of spending the user's plan on a real call.
+process.env.CLAUDE_CODE_OAUTH_TOKEN = "";

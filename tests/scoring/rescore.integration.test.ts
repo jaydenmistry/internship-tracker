@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { hasTestDatabase } from "../db-url";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DraftClientError } from "@/lib/claude/draftClient";
+import { ratingKey } from "@/lib/scoring/company";
 import type { LlmClient } from "@/lib/scoring/llm";
 
 // Integration tests for the scoring orchestration layer: real Prisma, real
@@ -28,12 +29,16 @@ describe.skipIf(!hasDb)("scoring orchestration (integration)", () => {
   let rescoreListings: (typeof import("@/lib/scoring/rescore"))["rescoreListings"];
   let assessOneListing: (typeof import("@/lib/scoring/rescore"))["assessOneListing"];
   let orchestrationSettings: (typeof import("@/lib/scoring/rescore"))["orchestrationSettings"];
+  let requestReread: (typeof import("@/lib/scoring/rescore"))["requestReread"];
   let loadScoringConfig: (typeof import("@/lib/scoring/config"))["loadScoringConfig"];
 
   beforeEach(async () => {
     ({ prisma } = await import("@/lib/db"));
-    ({ rescoreListings, orchestrationSettings, assessOneListing } = await import("@/lib/scoring/rescore"));
+    ({ rescoreListings, orchestrationSettings, assessOneListing, requestReread } = await import(
+      "@/lib/scoring/rescore"
+    ));
     ({ loadScoringConfig } = await import("@/lib/scoring/config"));
+    await prisma.setting.deleteMany();
     await prisma.statusEvent.deleteMany();
     await prisma.application.deleteMany();
     await prisma.llmAssessment.deleteMany();
@@ -50,6 +55,8 @@ describe.skipIf(!hasDb)("scoring orchestration (integration)", () => {
       title?: string;
       company?: string;
       faangPlus?: boolean;
+      /** Rated by default, so a run makes no rating call; null = not rated yet. */
+      sweTier?: number | null;
       postingText?: string | null;
       locations?: string[];
       countries?: string[];
@@ -67,7 +74,17 @@ describe.skipIf(!hasDb)("scoring orchestration (integration)", () => {
     const normalizedName = name.toLowerCase().replace(/[^a-z0-9 ]/g, "").trim();
     const company = await prisma.company.upsert({
       where: { normalizedName },
-      create: { name, normalizedName, faangPlus: opts.faangPlus ?? false },
+      create: {
+        name,
+        normalizedName,
+        faangPlus: opts.faangPlus ?? false,
+        ...(opts.sweTier === null
+          ? {}
+          : {
+              sweTier: opts.sweTier ?? 3,
+              sweTierKey: ratingKey(orchestrationSettings(loadScoringConfig().config).llmOptions),
+            }),
+      },
       update: {},
     });
     const title = opts.title ?? "Software Engineer Intern";
@@ -316,12 +333,243 @@ describe.skipIf(!hasDb)("scoring orchestration (integration)", () => {
       expect(create).toHaveBeenCalledTimes(3);
     });
 
-    it("keeps going when an answer is merely unusable", async () => {
+    it("keeps going when an answer is merely unusable, within the call cap", async () => {
       await seed();
       const create = vi.fn(async () => "I'd rather not say.");
       const summary = await rescoreListings({ llmClient: { complete: create }, log: quiet });
       expect(create).toHaveBeenCalledTimes(5);
       expect(summary.llmFailures).toBe(5);
+
+      await rescoreListings({ llmClient: { complete: create }, maxLlmCalls: 2, log: quiet });
+      expect(create).toHaveBeenCalledTimes(7);
+    });
+
+    it("stops when no answer can be read, ten postings in a row", async () => {
+      const hash = (await rescoreListings({ skipLlm: true, log: quiet })).configHash;
+      for (let i = 0; i < 12; i += 1) {
+        await makeListing({ ruleScore: 60, scoringConfigHash: hash, postingText: `Distinct posting ${i}.` });
+      }
+      const create = vi.fn(async () => "I'd rather not say.");
+      await rescoreListings({ llmClient: { complete: create }, log: quiet });
+      expect(create).toHaveBeenCalledTimes(10);
+    });
+  });
+
+  describe("re-reading what an earlier model or prompt assessed", () => {
+    /** Listings in the order stage 2 visits them, each assessed long ago by an older prompt. */
+    async function seedStale(adjustments: number[]) {
+      const hash = (await rescoreListings({ skipLlm: true, log: quiet })).configHash;
+      const ids: string[] = [];
+      for (const [i, adjustment] of adjustments.entries()) {
+        const postingText = `Posting number ${i}.`;
+        const l = await makeListing({ postingText, ruleScore: 80 - i, scoringConfigHash: hash });
+        await prisma.llmAssessment.create({
+          data: {
+            listingId: l.id,
+            textHash: sha256(postingText),
+            adjustment,
+            rationale: "Saved earlier.",
+            model: "old-model",
+            createdAt: new Date("2026-01-01T00:00:00Z"),
+          },
+        });
+        ids.push(l.id);
+      }
+      return ids;
+    }
+    const adjustmentsOf = async (ids: string[]) =>
+      Promise.all(ids.map(async (id) => (await prisma.listing.findUniqueOrThrow({ where: { id } })).llmAdjustment));
+    const pending = async () => (await prisma.setting.count({ where: { key: "scoring.reread" } })) === 1;
+
+    it("happens only when asked for, and then once", async () => {
+      const ids = await seedStale([9, 8]);
+      const { client, create } = mockClient(1);
+
+      const ordinary = await rescoreListings({ llmClient: client, log: quiet });
+      expect(create).not.toHaveBeenCalled();
+      expect(ordinary).toMatchObject({ llmCacheHits: 2, llmReread: 0, llmStale: 2 });
+      expect(await adjustmentsOf(ids)).toEqual([9, 8]);
+
+      await requestReread();
+      const asked = await rescoreListings({ llmClient: client, log: quiet });
+      expect(asked).toMatchObject({ llmCalls: 2, llmReread: 2, llmStale: 0 });
+      expect(await adjustmentsOf(ids)).toEqual([1, 1]);
+      expect(await pending()).toBe(false);
+      const saved = await prisma.llmAssessment.findMany();
+      expect(saved).toHaveLength(2);
+      for (const s of saved) {
+        expect(s.model).not.toBe("old-model");
+        expect(s.promptKey).not.toBeNull();
+        // The panel shows this as when Claude read the posting.
+        expect(Date.now() - s.createdAt.getTime()).toBeLessThan(60_000);
+      }
+
+      const after = await rescoreListings({ llmClient: client, log: quiet });
+      expect(create).toHaveBeenCalledTimes(2);
+      expect(after).toMatchObject({ llmReread: 0, llmStale: 0 });
+    });
+
+    it("reads new postings first, stops at the call cap, and carries on in the next run", async () => {
+      const ids = await seedStale([9, 8, 7]);
+      const hash = (await rescoreListings({ skipLlm: true, log: quiet })).configHash;
+      const fresh = await makeListing({ postingText: "Brand new.", ruleScore: 60, scoringConfigHash: hash });
+      await requestReread();
+
+      const { client } = mockClient(1);
+      const first = await rescoreListings({ llmClient: client, maxLlmCalls: 2, log: quiet });
+      expect(first).toMatchObject({ llmCalls: 2, llmReread: 1, llmStale: 2 });
+      expect(await adjustmentsOf([fresh.id, ...ids])).toEqual([1, 1, 8, 7]);
+      expect(await pending()).toBe(true);
+
+      const second = await rescoreListings({ llmClient: client, log: quiet });
+      expect(second).toMatchObject({ llmReread: 2, llmStale: 0 });
+      expect(await adjustmentsOf(ids)).toEqual([1, 1, 1]);
+      expect(await pending()).toBe(false);
+    });
+
+    it("keeps the old scores of what the plan's limit cut off", async () => {
+      const ids = await seedStale([9, 8, 7]);
+      await requestReread();
+      const complete = vi
+        .fn(async (): Promise<string> => {
+          throw new DraftClientError("UsageLimited", "no");
+        })
+        .mockImplementationOnce(async () => JSON.stringify({ adjustment: 1, rationale: "Fine." }));
+      const cut = await rescoreListings({ llmClient: { complete }, log: quiet });
+      expect(complete).toHaveBeenCalledTimes(2);
+      expect(cut).toMatchObject({ llmReread: 1, llmFailures: 1, llmStale: 2 });
+      expect(await adjustmentsOf(ids)).toEqual([1, 8, 7]);
+      expect(await pending()).toBe(true);
+    });
+  });
+
+  describe("a re-read request that doesn't go to plan", () => {
+    /** Two saved assessments from an older prompt, best first. */
+    async function seedTwo() {
+      const hash = (await rescoreListings({ skipLlm: true, log: quiet })).configHash;
+      for (const i of [0, 1]) {
+        const l = await makeListing({ postingText: `Old ${i}.`, ruleScore: 80 - i, scoringConfigHash: hash });
+        await prisma.llmAssessment.create({
+          data: { listingId: l.id, textHash: sha256(`Old ${i}.`), adjustment: 9, rationale: "r", model: "old-model" },
+        });
+      }
+    }
+    const request = () => prisma.setting.findUnique({ where: { key: "scoring.reread" } });
+
+    it("ends once every posting has been tried, even if one never gets a usable answer", async () => {
+      await seedTwo();
+      await requestReread();
+      const complete = vi
+        .fn(async () => JSON.stringify({ adjustment: 1, rationale: "Fine." }))
+        .mockImplementationOnce(async () => "I can't help with that.");
+      const summary = await rescoreListings({ llmClient: { complete }, log: quiet });
+      expect(summary).toMatchObject({ llmReread: 1, llmFailures: 1, llmStale: 1 });
+      expect(await request()).toBeNull();
+      const l = await prisma.listing.findFirstOrThrow({ orderBy: { ruleScore: "desc" } });
+      expect(l.llmAdjustment).toBe(9);
+    });
+
+    it("keeps a newer request made while it was running", async () => {
+      await seedTwo();
+      await requestReread(new Date("2026-12-26T10:00:00Z"));
+      const complete = vi.fn(async () => {
+        await requestReread(new Date("2026-12-26T11:00:00Z"));
+        return JSON.stringify({ adjustment: 1, rationale: "Fine." });
+      });
+      await rescoreListings({ llmClient: { complete }, log: quiet });
+      expect((await request())?.value).toMatchObject({ requestedAt: "2026-12-26T11:00:00.000Z" });
+    });
+
+    it("lapses when the prompt has changed since", async () => {
+      await seedTwo();
+      await prisma.setting.create({
+        data: { key: "scoring.reread", value: { requestedAt: "2026-12-26T10:00:00.000Z", promptKey: "an earlier prompt" } },
+      });
+      const { client, create } = mockClient(1);
+      await rescoreListings({ llmClient: client, log: quiet });
+      expect(create).not.toHaveBeenCalled();
+    });
+  });
+
+  it("puts saved assessments back before making any new call", async () => {
+    const { llmMin } = orchestrationSettings(loadScoringConfig().config);
+    const hash = (await rescoreListings({ skipLlm: true, log: quiet })).configHash;
+    await makeListing({ ruleScore: llmMin + 9, scoringConfigHash: hash, postingText: "New." });
+    const saved = await makeListing({ ruleScore: llmMin + 1, scoringConfigHash: hash, postingText: "Saved." });
+    await prisma.llmAssessment.create({
+      data: { listingId: saved.id, textHash: sha256("Saved."), adjustment: 7, rationale: "r", model: "m" },
+    });
+    let during: number | null | undefined;
+    const complete = async () => {
+      during = (await prisma.listing.findUniqueOrThrow({ where: { id: saved.id } })).llmAdjustment;
+      return JSON.stringify({ adjustment: 1, rationale: "Fine." });
+    };
+    await rescoreListings({ llmClient: { complete }, log: quiet });
+    expect(during).toBe(7);
+  });
+
+  describe("rating companies", () => {
+    /** Answers rating questions with `tier`, and everything else with an adjustment of 0. */
+    function rater(tier: number) {
+      const complete = vi.fn(async (req: { prompt: string }) => {
+        const ids = [...req.prompt.matchAll(/^\{"id":(\d+)/gm)].map((m) => Number(m[1]));
+        return JSON.stringify(
+          ids.length > 0
+            ? { ratings: ids.map((id) => ({ id, tier, note: "Because." })) }
+            : { adjustment: 0, rationale: "Fine." },
+        );
+      });
+      return { client: { complete } satisfies LlmClient, complete };
+    }
+    const tierPoints = async (id: string) =>
+      ((await prisma.listing.findUniqueOrThrow({ where: { id } })).scoreBreakdown as { companyTier: { points: number } })
+        .companyTier.points;
+
+    it("asks once per company, before scoring, and uses the answer in the same run", async () => {
+      const a = await makeListing({ company: "Alpha", sweTier: null, postingText: null });
+      const b = await makeListing({ company: "Beta", sweTier: null, postingText: null });
+      const { client, complete } = rater(1);
+      await rescoreListings({ llmClient: client, log: quiet });
+      expect(complete).toHaveBeenCalledTimes(1);
+      expect(await tierPoints(a.id)).toBe(100);
+      expect(await tierPoints(b.id)).toBe(100);
+      expect(await prisma.company.findFirstOrThrow({ where: { name: "Alpha" } })).toMatchObject({
+        sweTier: 1,
+        sweTierNote: "Because.",
+      });
+
+      await rescoreListings({ llmClient: client, log: quiet });
+      expect(complete).toHaveBeenCalledTimes(1);
+    });
+
+    it("leaves alone companies with a manual tier, and those with nothing open", async () => {
+      const manual = await makeListing({ company: "Manual", sweTier: null, postingText: null });
+      await prisma.company.update({ where: { id: manual.companyId }, data: { tierOverride: 2 } });
+      await makeListing({ company: "Gone", sweTier: null, postingText: null, likelyClosed: true });
+      const { client, complete } = rater(1);
+      await rescoreListings({ llmClient: client, log: quiet });
+      expect(complete).not.toHaveBeenCalled();
+      expect(await tierPoints(manual.id)).toBe(75);
+    });
+
+    it("keeps the default tier when the answer is unusable, and asks again next time", async () => {
+      const l = await makeListing({ company: "Alpha", sweTier: null, postingText: null });
+      await rescoreListings({ llmClient: { complete: async () => "No." }, log: quiet });
+      expect(await tierPoints(l.id)).toBe(50);
+      await rescoreListings({ llmClient: rater(1).client, log: quiet });
+      expect(await tierPoints(l.id)).toBe(100);
+    });
+
+    it("rates everyone again on a re-read, and never without Claude", async () => {
+      const l = await makeListing({ company: "Alpha", sweTier: 4, postingText: null });
+      await prisma.company.updateMany({ data: { sweTierKey: "an earlier prompt" } });
+      const { client, complete } = rater(2);
+      await rescoreListings({ llmClient: client, skipLlm: true, log: quiet });
+      expect(complete).not.toHaveBeenCalled();
+      expect(await tierPoints(l.id)).toBe(30);
+      await requestReread();
+      await rescoreListings({ llmClient: client, log: quiet });
+      expect(await tierPoints(l.id)).toBe(75);
     });
   });
 

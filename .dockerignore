@@ -34,8 +34,10 @@ coverage
 tests
 vitest.config.ts
 
-# The user's resume is PII and is gitignored; never copy it into a layer.
+# Personal, gitignored, and never copied into a layer: the resume, and the
+# private half of the scoring profile (compose mounts config/ over the image's).
 public/resume.pdf
+config/candidate.private.txt
 
 # Docs and agent instructions.
 docs

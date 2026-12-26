@@ -15,6 +15,16 @@ function daysAfter(days: number): Date {
   return new Date(NOW.getTime() + days * 86_400_000);
 }
 
+/** A company nobody has rated yet, unless `overrides` says otherwise. */
+const company = (name: string, overrides: Partial<ScoringInput["company"]> = {}): ScoringInput["company"] => ({
+  name,
+  faangPlus: false,
+  tierOverride: null,
+  sweTier: null,
+  sweTierNote: null,
+  ...overrides,
+});
+
 function listing(overrides: Partial<ScoringInput> = {}): ScoringInput {
   return {
     title: "Software Engineer Intern",
@@ -25,11 +35,12 @@ function listing(overrides: Partial<ScoringInput> = {}): ScoringInput {
     remote: false,
     degrees: [],
     sponsorship: null,
+    salary: null,
     postedAt: null,
     deadline: null,
     likelyClosed: false,
     terms: ["Summer 2027"],
-    company: { name: "Acme", faangPlus: false, tierOverride: null },
+    company: company("Acme"),
     ...overrides,
   };
 }
@@ -181,7 +192,7 @@ describe("companyTier", () => {
 
   it("gives FAANG+ the top tier", () => {
     const { breakdown } = scoreListing(
-      listing({ company: { name: "Meta", faangPlus: true, tierOverride: null } }),
+      listing({ company: company("Meta", { faangPlus: true }) }),
       config,
       NOW,
     );
@@ -191,7 +202,7 @@ describe("companyTier", () => {
 
   it("lets a manual tier override beat the FAANG+ flag", () => {
     const { breakdown } = scoreListing(
-      listing({ company: { name: "Meta", faangPlus: true, tierOverride: 4 } }),
+      listing({ company: company("Meta", { faangPlus: true, tierOverride: 4 }) }),
       config,
       NOW,
     );
@@ -201,11 +212,21 @@ describe("companyTier", () => {
 
   it("promotes a non-FAANG company via an override", () => {
     const { breakdown } = scoreListing(
-      listing({ company: { name: "Jane Street", faangPlus: false, tierOverride: 1 } }),
+      listing({ company: company("Jane Street", { tierOverride: 1 }) }),
       config,
       NOW,
     );
     expect(breakdown.companyTier.points).toBe(max);
+  });
+
+  it("goes by Claude's rating, and says why, ahead of the FAANG+ flag but behind a manual tier", () => {
+    const rated = { faangPlus: true, sweTier: 2, sweTierNote: "Strong but past its peak" };
+    const byClaude = scoreListing(listing({ company: company("IBM", rated) }), config, NOW).breakdown.companyTier;
+    expect(byClaude.points).toBeCloseTo(0.75 * max, 5);
+    expect(byClaude.evidence.join(" ")).toContain("rated by Claude: Strong but past its peak");
+
+    const byHand = scoreListing(listing({ company: company("IBM", { ...rated, tierOverride: 5 }) }), config, NOW);
+    expect(byHand.breakdown.companyTier.points).toBeCloseTo(0.15 * max, 5);
   });
 
   it("uses the default tier otherwise", () => {
@@ -216,7 +237,7 @@ describe("companyTier", () => {
 
   it("degrades gracefully for a tier the config does not define", () => {
     const { breakdown } = scoreListing(
-      listing({ company: { name: "Weird", faangPlus: false, tierOverride: 9 } }),
+      listing({ company: company("Weird", { tierOverride: 9 }) }),
       config,
       NOW,
     );
@@ -225,6 +246,40 @@ describe("companyTier", () => {
       5,
     );
     expect(breakdown.companyTier.evidence.join(" ")).toContain("not defined in config");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// pay
+// ---------------------------------------------------------------------------
+
+describe("pay", () => {
+  const { maxPoints: max, hourlyAtZero: zero, hourlyAtFull: full } = config.pay;
+  const pay = (overrides: Partial<ScoringInput>) => scoreListing(listing(overrides), config, NOW).breakdown.pay;
+
+  it("rises in a straight line between the two configured rates, and stops at both ends", () => {
+    expect(pay({ salary: `$${zero}/hr` }).points).toBe(0);
+    expect(pay({ salary: `$${(zero + full) / 2}/hr` }).points).toBeCloseTo(max / 2, 5);
+    expect(pay({ salary: `$${full}/hr` }).points).toBe(max);
+    expect(pay({ salary: "$8/hr" }).points).toBe(0);
+    expect(pay({ salary: "$150/hr" }).points).toBe(max);
+  });
+
+  it("neither rewards nor punishes a posting that doesn't state its pay", () => {
+    const missing = pay({ postingText: "We raised $150M to build Go services." });
+    expect(missing.points).toBeCloseTo(config.pay.missingFraction * max, 5);
+    expect(missing.evidence).toEqual([config.pay.missingLabel]);
+  });
+
+  it("quotes what it read", () => {
+    expect(pay({ postingText: "The hourly pay range is $40.00 - $60.00." }).evidence).toEqual([
+      'about $50/hr ("$40.00 - $60.00")',
+    ]);
+  });
+
+  it("stays a small part of the score", () => {
+    const score = (salary: string) => scoreListing(listing({ salary }), config, NOW).ruleScore;
+    expect(score("$150/hr") - score("$8/hr")).toBeLessThanOrEqual(5);
   });
 });
 
@@ -325,8 +380,6 @@ describe("deadlineUrgency", () => {
 
 describe("disqualifiers — advanced degree", () => {
   const advancedOnly: Array<[degree: string, reason: string]> = [
-    ["Master's", "requires Master's degree"],
-    ["MS", "requires Master's degree"],
     ["PhD", "requires PhD"],
     ["MBA", "requires MBA"],
     ["JD", "requires JD"],
@@ -356,6 +409,7 @@ describe("disqualifiers — advanced degree", () => {
       "deadlineUrgency",
       "freshness",
       "location",
+      "pay",
       "roleType",
       "techFit",
     ]);
@@ -373,16 +427,27 @@ describe("disqualifiers — advanced degree", () => {
     expect(result.disqualified).toBe(false);
   });
 
+  it.each([[["Master's"]], [["MS"]], [["Master's", "PhD"]]])(
+    "leaves a posting for master's students (%j) in: the user starts a master's in Fall 2027",
+    (degrees) => {
+      expect(scoreListing(listing({ degrees }), config, NOW).disqualified).toBe(false);
+    },
+  );
+
   const textCases: Array<[text: string, disqualified: boolean]> = [
-    ["A Master's degree is required for this role.", true],
-    ["Masters required.", true],
     ["PhD required.", true],
     ["Ph.D. degree is required.", true],
     ["MBA required.", true],
-    ["Candidates must be currently pursuing a Master's or PhD in Computer Science.", true],
-    ["Open only to graduate students.", true],
-    ["Must be enrolled in a Master's program.", true],
-    ["Graduate degree required.", true],
+    ["Currently pursuing a PhD in computer science.", true],
+    ["Must be enrolled in a Ph.D. program.", true],
+    ["Open only to PhD students.", true],
+    // Whether these take an INCOMING master's student is for Claude to judge.
+    ["A Master's degree is required for this role.", false],
+    ["Must be enrolled in a Master's program.", false],
+    ["Currently pursuing a graduate degree in Computer Science.", false],
+    ["Currently pursuing a Ph.D. or master’s degree in Robotics.", false],
+    ["Candidates must be currently pursuing a Master's or PhD in Computer Science.", false],
+    ["Currently pursuing a PhD or MS in Computer Science.", false],
     ["Currently pursuing a Bachelor's or Master's degree in Computer Science.", false],
     ["Bachelor's or Master's preferred.", false],
     ["Bachelor's, Master's, or PhD in a technical field.", false],
@@ -402,7 +467,7 @@ describe("disqualifiers — advanced degree", () => {
     const withRequirement = scoreListing(
       listing({
         degrees: ["Bachelor's", "Master's"],
-        postingText: "This role requires a Master's degree.",
+        postingText: "This role requires a PhD.",
       }),
       config,
       NOW,
@@ -413,7 +478,7 @@ describe("disqualifiers — advanced degree", () => {
       listing({
         degrees: ["Bachelor's", "Master's"],
         postingText:
-          "Bachelor's degree in CS required.\nMaster's degree required for the ML track.",
+          "Bachelor's degree in CS required.\nPhD required for the ML track.",
       }),
       config,
       NOW,
@@ -424,14 +489,14 @@ describe("disqualifiers — advanced degree", () => {
   it("still reads posting text when degrees[] is empty or grad-only", () => {
     expect(
       scoreListing(
-        listing({ degrees: [], postingText: "A Master's degree is required." }),
+        listing({ degrees: [], postingText: "A PhD is required." }),
         config,
         NOW,
       ).disqualified,
     ).toBe(true);
     expect(
       scoreListing(
-        listing({ degrees: ["Master's"], postingText: "Great team." }),
+        listing({ degrees: ["PhD"], postingText: "Great team." }),
         config,
         NOW,
       ).disqualified,
@@ -457,26 +522,18 @@ describe("disqualifiers — advanced degree", () => {
   });
 });
 
-describe("disqualifiers — graduate and new-grad titles", () => {
+describe("disqualifiers — PhD, MBA and new-grad titles", () => {
   // Real titles from the Simplify feed, with the degrees[] the source shipped.
   // Most carry a Bachelor's tag (the degree you must already hold), which is
   // exactly why the degree check alone let them through.
   const disqualifying: Array<[title: string, degrees: string[], reason: string]> = [
-    ["Graduate Research Assistant Intern", ["Bachelor's"], "for graduate students"],
-    ["Graduate Intern", ["Bachelor's", "Master's", "PhD"], "for graduate students"],
-    ["Design Engineer Intern - Graduate-Level - Summer 2027", ["Bachelor's"], "for graduate students"],
-    ["Market Analytics Graduate Intern", ["Bachelor's"], "for graduate students"],
-    ["Grad Student Researcher - Robotics", [], "for graduate students"],
-    ["Quantitative Master’s Intern - Investments", [], "for Master's students"],
-    ["Software Engineering Masters Intern", ["Bachelor's"], "for Master's students"],
     ["Software Engineer Intern - Systems and Infrastructure - PhD", [], "for PhD students"],
-    ["Design Verification Engineer Intern - MS/PhD", ["Bachelor's"], "for PhD students"],
+    ["Graduate Research Intern (PhD)", ["Bachelor's"], "for PhD students"],
     ["Research Intern (Ph.D.)", ["Bachelor's"], "for PhD students"],
     ["MBA Product Intern", ["Bachelor's", "Master's", "MBA"], "for MBA students"],
     ["Associate Product Manager New Grad", ["Bachelor's"], "new-grad role"],
     ["Software Engineer, New-Grad 2027", [], "new-grad role"],
     ["New Graduate Software Engineer", ["Bachelor's"], "new-grad role"],
-    ["Data Science Master Student Intern", [], "for Master's students"],
     ["Postdoctoral Research Intern", [], "for PhD students"],
   ];
 
@@ -488,8 +545,13 @@ describe("disqualifiers — graduate and new-grad titles", () => {
   });
 
   const allowed: Array<[title: string, degrees: string[]]> = [
-    // "graduate" inside "undergraduate" has no word boundary.
     ["Machine Learning Engineering Undergraduate Intern", ["Bachelor's"]],
+    // Graduate and master's titles: the user starts a master's in Fall 2027.
+    ["Graduate Research Assistant Intern", ["Bachelor's"]],
+    ["Grad Student Researcher - Robotics", []],
+    ["Quantitative Master’s Intern - Investments", []],
+    ["Software Engineering Masters Intern", ["Bachelor's"]],
+    ["Design Verification Engineer Intern - MS/PhD", ["Bachelor's"]],
     // A title naming undergrads too is open to them.
     ["Undergraduate / Graduate Cyber Security Research Intern - 5G", ["Bachelor's", "Master's"]],
     ["Investment Engineering Intern - Undergraduate & Master's", ["Bachelor's", "Master's"]],
@@ -497,8 +559,6 @@ describe("disqualifiers — graduate and new-grad titles", () => {
     ["Software Engineer Intern (PhD/MS/BS)", ["Bachelor's", "Master's", "PhD"]],
     ["Software Engineer Intern - BS, MS, or PhD", ["Bachelor's", "Master's", "PhD"]],
     ["Research Intern - MS or BS", ["Bachelor's", "Master's"]],
-    // "graduate" as a verb is about graduation dates, not the role's level.
-    ["Software Intern - graduate by 2028", ["Bachelor's"]],
     // Look-alikes that are not about degree level.
     ["Master Data Intern - Service & Support", ["Bachelor's"]],
     ["Software Engineer Intern - Early Careers", ["Bachelor's"]],
@@ -512,23 +572,23 @@ describe("disqualifiers — graduate and new-grad titles", () => {
 
   it("is not overridden by a Bachelor's in degrees[]", () => {
     const result = scoreListing(
-      listing({ title: "Graduate Assistant - Data", degrees: ["Bachelor's", "Master's", "PhD"] }),
+      listing({ title: "PhD Research Assistant - Data", degrees: ["Bachelor's", "Master's", "PhD"] }),
       config,
       NOW,
     );
-    expect(result.disqualifyReasons).toEqual(["for graduate students"]);
+    expect(result.disqualifyReasons).toEqual(["for PhD students"]);
   });
 
   it("reads only the title, never the posting text", () => {
     const result = scoreListing(
       listing({
         title: "Software Engineer Intern",
-        postingText: "Our new grad and graduate programs are separate from this internship.",
+        postingText: "Our new grad and PhD programs are separate from this internship.",
       }),
       config,
       NOW,
     );
-    expect(result.disqualifyReasons).not.toContain("for graduate students");
+    expect(result.disqualifyReasons).not.toContain("for PhD students");
     expect(result.disqualifyReasons).not.toContain("new-grad role");
   });
 });
@@ -612,7 +672,8 @@ describe("weighted sum", () => {
     postedAt: NOW,
     deadline: daysAfter(2),
     degrees: ["Bachelor's"],
-    company: { name: "Meta", faangPlus: true, tierOverride: 1 },
+    salary: "$90/hr",
+    company: company("Meta", { faangPlus: true, tierOverride: 1 }),
   });
 
   const barren = listing({
@@ -624,7 +685,8 @@ describe("weighted sum", () => {
     remote: true,
     postedAt: daysBefore(3650),
     deadline: null,
-    company: { name: "Nowhere", faangPlus: false, tierOverride: 5 },
+    salary: "Unpaid",
+    company: company("Nowhere", { tierOverride: 5 }),
   });
 
   it("reaches exactly 100 when every component maxes out", () => {
@@ -677,6 +739,7 @@ describe("weighted sum", () => {
       location: 0,
       freshness: 0,
       deadlineUrgency: 0,
+      pay: 0,
     };
     const result = scoreListing(listing({ postedAt: NOW }), allZero, NOW);
     expect(result.ruleScore).toBe(0);
@@ -720,7 +783,7 @@ describe("golden listings", () => {
       locations: ["Atlanta, GA"],
       countries: ["US"],
       postedAt: daysBefore(7),
-      company: { name: "Meta", faangPlus: true, tierOverride: null },
+      company: company("Meta", { faangPlus: true }),
     });
     const result = scoreListing(input, config, NOW);
 
@@ -732,7 +795,9 @@ describe("golden listings", () => {
     expect(result.breakdown.location.points).toBe(100); // Atlanta metro
     expect(result.breakdown.freshness.points).toBe(70.71); // 0.5^(7/14)
     expect(result.breakdown.deadlineUrgency.points).toBe(0);
-    // 30(.53) + 22(1) + 14(1) + 16(1) + 12(.7071) + 6(0) = 15.9+22+14+16+8.49 = 76.39
+    expect(result.breakdown.pay.points).toBe(50); // not listed: the middle of the scale
+    // 30(.53) + 22(1) + 20(1) + 16(1) + 12(.7071) + 6(0) + 5(.5)
+    //   = 15.9+22+20+16+8.49+0+2.5 = 84.89, over the weights' total of 111 = 76.47
     expect(result.ruleScore).toBe(76);
     expect(result.disqualified).toBe(false);
   });
@@ -746,7 +811,7 @@ describe("golden listings", () => {
       countries: ["US"],
       postedAt: daysBefore(28),
       degrees: ["Bachelor's", "Master's", "MBA", "PhD"],
-      company: { name: "GE Appliances", faangPlus: false, tierOverride: null },
+      company: company("GE Appliances"),
     });
     const result = scoreListing(input, config, NOW);
 
@@ -759,8 +824,9 @@ describe("golden listings", () => {
     expect(result.breakdown.companyTier.points).toBe(50); // default tier 3
     expect(result.breakdown.location.points).toBe(50); // rest of US
     expect(result.breakdown.freshness.points).toBe(25); // two half-lives
-    // 30(0) + 22(.8) + 14(.5) + 16(.5) + 12(.25) + 6(0) = 17.6+7+8+3 = 35.6
-    expect(result.ruleScore).toBe(36);
+    // 30(0) + 22(.8) + 20(.5) + 16(.5) + 12(.25) + 6(0) + 5(.5)
+    //   = 17.6+10+8+3+2.5 = 41.1, over 111 = 37.03
+    expect(result.ruleScore).toBe(37);
     expect(result.disqualified).toBe(false);
   });
 
@@ -776,7 +842,8 @@ describe("golden listings", () => {
       remote: true,
       postedAt: daysBefore(2),
       deadline: daysAfter(4),
-      company: { name: "Cloudflare", faangPlus: false, tierOverride: 2 },
+      salary: "$50-$60/hr",
+      company: company("Cloudflare", { tierOverride: 2 }),
     });
     const result = scoreListing(input, config, NOW);
 
@@ -787,7 +854,9 @@ describe("golden listings", () => {
     expect(result.breakdown.location.points).toBe(100); // US-remote
     expect(result.breakdown.freshness.points).toBe(90.57); // 0.5^(2/14)
     expect(result.breakdown.deadlineUrgency.points).toBe(100);
-    // 30(.34) + 22(1) + 14(.75) + 16(1) + 12(.9057) + 6(1) = 10.2+22+10.5+16+10.87+6 = 75.57
+    expect(result.breakdown.pay.points).toBe(77.78); // $55 is 35/45 of the way from $20 to $65
+    // 30(.34) + 22(1) + 20(.75) + 16(1) + 12(.9057) + 6(1) + 5(.7778)
+    //   = 10.2+22+15+16+10.87+6+3.89 = 83.96, over 111 = 75.64
     expect(result.ruleScore).toBe(76);
   });
 
@@ -799,7 +868,7 @@ describe("golden listings", () => {
       locations: ["Toronto, ON"],
       countries: ["CA"],
       postedAt: daysBefore(14),
-      company: { name: "Cohere", faangPlus: false, tierOverride: null },
+      company: company("Cohere"),
     });
     const result = scoreListing(input, config, NOW);
 

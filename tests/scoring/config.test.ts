@@ -7,6 +7,7 @@ import {
   SCORING_CONFIG_PATH,
   ScoringConfigError,
   hashScoringConfig,
+  loadPrivateCandidate,
   loadScoringConfig,
   stableStringify,
 } from "@/lib/scoring/config";
@@ -36,6 +37,29 @@ describe("SCORING_CONFIG_PATH", () => {
     process.env.SCORING_CONFIG_PATH = "/mnt/config/scoring.json";
     loadScoringConfig(reader(SHIPPED_TEXT, seen));
     expect(seen).toEqual(["/mnt/config/scoring.json"]);
+  });
+});
+
+describe("loadPrivateCandidate — what the public repo shouldn't say about the user", () => {
+  it("reads candidate.private.txt beside the config, skipping blanks and # comments", () => {
+    const seen: string[] = [];
+    const lines = loadPrivateCandidate(reader("# never committed\n\n  A line.  \nAnother.\n", seen));
+    expect(lines).toEqual(["A line.", "Another."]);
+    expect(seen).toEqual([path.join(path.dirname(SHIPPED_PATH), "candidate.private.txt")]);
+  });
+
+  it("is empty without the file, and loud about one it can't read", () => {
+    const fail = (code: string) => () => {
+      throw Object.assign(new Error(code), { code });
+    };
+    expect(loadPrivateCandidate(fail("ENOENT"))).toEqual([]);
+    expect(() => loadPrivateCandidate(fail("EACCES"))).toThrow("EACCES");
+  });
+
+  it("is ignored by git and kept out of the image", () => {
+    for (const file of [".gitignore", ".dockerignore"]) {
+      expect(readFileSync(path.resolve(process.cwd(), file), "utf8"), file).toMatch(/^\/?config\/candidate\.private\.txt$/m);
+    }
   });
 });
 

@@ -56,3 +56,6 @@ next-env.d.ts
 # Your resume: kept out of git so PII never enters history. See docs/ARCHITECTURE.md
 # — the app stores extracted text in the Resume table and never needs a file here.
 /public/resume.pdf
+
+# what Claude scoring knows about you beyond config/scoring.json; the repo is public
+/config/candidate.private.txt

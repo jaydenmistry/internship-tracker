@@ -4,11 +4,13 @@ import type { Options, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import type { DraftRequest } from "@/lib/claude/draftClient";
 import { loadScoringConfig } from "@/lib/scoring/config";
 import {
+  DEFAULT_EFFORT,
   DEFAULT_MODEL,
   MAX_ADJUSTMENT,
   MAX_OUTPUT_TOKENS,
   MAX_POSTING_TEXT_CHARS,
   MAX_RATIONALE_CHARS,
+  assessmentKey,
   assessPosting,
   createScoringClient,
   truncatePostingText,
@@ -52,14 +54,14 @@ describe("assessPosting — happy path", () => {
     });
   });
 
-  it("defaults to the cheap/fast model and honors an override", async () => {
+  it("uses the default model and effort, and honors overrides", async () => {
     const client = mockClient(json(0, "Fits the rule score."));
     await assessPosting(input, client);
-    expect(client.calls[0].model).toBe(DEFAULT_MODEL);
+    expect(client.calls[0]).toMatchObject({ model: DEFAULT_MODEL, effort: DEFAULT_EFFORT });
 
-    const overridden = await assessPosting(input, client, { model: "claude-sonnet-5" });
-    expect(client.calls[1].model).toBe("claude-sonnet-5");
-    expect(overridden.model).toBe("claude-sonnet-5");
+    const overridden = await assessPosting(input, client, { model: "claude-x", effort: "high" });
+    expect(client.calls[1]).toMatchObject({ model: "claude-x", effort: "high" });
+    expect(overridden.model).toBe("claude-x");
   });
 
   it("sends one call carrying company, title, rule score and posting text", async () => {
@@ -71,13 +73,23 @@ describe("assessPosting — happy path", () => {
     expect(params.prompt).toContain("Software Engineer Intern, Backend");
     expect(params.prompt).toContain("82");
     expect(params.prompt).toContain("Build Go services on Kubernetes.");
-    expect(params.system).toMatch(/backend/i);
+  });
+
+  it("tells Claude who the score is for, in the config's own words", async () => {
+    const client = mockClient(json(3, "Good fit."));
+    await assessPosting(input, client, { candidate: ["Graduates in May 2027.", "Wants backend work."] });
+    expect(client.calls[0].system).toContain("- Graduates in May 2027.\n- Wants backend work.\n");
   });
 
   it("strips a markdown code fence", async () => {
     const client = mockClient('```json\n{"adjustment": -4, "rationale": "Mostly support work."}\n```');
     const result = await assessPosting(input, client);
     expect(result.adjustment).toBe(-4);
+  });
+
+  it("finds the answer inside a line of chatter", async () => {
+    const client = mockClient('Here you go: {"adjustment": 6, "rationale": "Backend work."} Hope that helps!');
+    expect((await assessPosting(input, client)).adjustment).toBe(6);
   });
 });
 
@@ -193,17 +205,21 @@ describe("createScoringClient", () => {
     expect(() => createScoringClient({ env: { ANTHROPIC_API_KEY: "sk-ant-x" } })).toThrow(/CLAUDE_CODE_OAUTH_TOKEN/);
   });
 
-  it("runs on the token, with thinking off and the configured model and cap", async () => {
+  it("runs on the token, with the configured model, effort and cap, and no prompt cache", async () => {
     const { seen, queryImpl } = fakeQuery(answer);
     const client = createScoringClient({ env, queryImpl });
-    const result = await assessPosting(input, client, { model: "claude-sonnet-5", maxTokens: 128 });
-    expect(result).toEqual({ adjustment: 4, rationale: "Fine.", model: "claude-sonnet-5" });
-    expect(seen[0].model).toBe("claude-sonnet-5");
-    // Scores are cached forever, so they must repeat: see createScoringClient.
-    expect(seen[0].thinking).toEqual({ type: "disabled" });
+    const result = await assessPosting(input, client, { model: "claude-x", effort: "medium", maxTokens: 128 });
+    expect(result).toEqual({ adjustment: 4, rationale: "Fine.", model: "claude-x" });
+    expect(seen[0]).toMatchObject({ model: "claude-x", effort: "medium" });
+    // Sonnet 5.6 rejects a request that turns thinking off.
+    expect(seen[0].thinking).toBeUndefined();
     expect(seen[0].outputFormat).toBeUndefined();
     expect(seen[0].tools).toEqual([]);
-    expect(seen[0].env).toMatchObject({ CLAUDE_CODE_OAUTH_TOKEN: "tok", CLAUDE_CODE_MAX_OUTPUT_TOKENS: "128" });
+    expect(seen[0].env).toMatchObject({
+      CLAUDE_CODE_OAUTH_TOKEN: "tok",
+      CLAUDE_CODE_MAX_OUTPUT_TOKENS: "128",
+      DISABLE_PROMPT_CACHING: "1",
+    });
     expect(seen[0].env).not.toHaveProperty("ANTHROPIC_API_KEY");
   });
 
@@ -245,6 +261,16 @@ describe("config-driven options", () => {
     expect(params.prompt).toContain("-5..5");
   });
 
+  it("stretches the scale's fixed points to the bound", async () => {
+    const points = async (maxAdjustment: number) => {
+      const client = mockClient(json(0, "Fine."));
+      await assessPosting(input, client, { maxAdjustment });
+      return [...client.calls[0].system.matchAll(/^ {2,}([+-]?\d+) {2}/gm)].map((m) => Number(m[1]));
+    };
+    expect(await points(15)).toEqual([-15, -8, 0, 6, 12]);
+    expect(await points(5)).toEqual([-5, -3, 0, 2, 4]);
+  });
+
   it("truncates to a config-supplied maxPostingTextChars", async () => {
     const client = mockClient(json(0, "Long posting."));
     await assessPosting({ ...input, postingText: "B".repeat(5000) }, client, {
@@ -282,10 +308,34 @@ describe("config-driven options", () => {
     // without a redeploy.
     const { config } = loadScoringConfig();
     expect(config.llm.model).toBe(DEFAULT_MODEL);
+    expect(config.llm.effort).toBe(DEFAULT_EFFORT);
     expect(config.llm.maxAdjustment).toBe(MAX_ADJUSTMENT);
     expect(config.llm.maxPostingTextChars).toBe(MAX_POSTING_TEXT_CHARS);
     expect(config.llm.maxRationaleChars).toBe(MAX_RATIONALE_CHARS);
     expect(config.llm.maxTokens).toBe(MAX_OUTPUT_TOKENS);
+  });
+});
+
+describe("assessmentKey — which question a saved assessment answered", () => {
+  const base = { model: "claude-x", effort: "low", candidate: ["Graduates in May 2027."], maxAdjustment: 15 } as const;
+
+  it("is the same for the same question, and defaults count as what they stand for", () => {
+    expect(assessmentKey(base)).toBe(assessmentKey({ ...base, candidate: [...base.candidate] }));
+    expect(assessmentKey({})).toBe(assessmentKey({ model: DEFAULT_MODEL, effort: DEFAULT_EFFORT }));
+  });
+
+  it.each([
+    ["the model", { model: "claude-y" }],
+    ["the effort", { effort: "high" as const }],
+    ["the candidate", { candidate: ["Graduates in December 2027."] }],
+    ["the bound", { maxAdjustment: 10 }],
+    ["how much of the posting is sent", { maxPostingTextChars: 100 }],
+  ])("changes with %s", (_what, change) => {
+    expect(assessmentKey({ ...base, ...change })).not.toBe(assessmentKey(base));
+  });
+
+  it("ignores limits that don't change the question", () => {
+    expect(assessmentKey({ ...base, maxTokens: 9, maxRationaleChars: 9 })).toBe(assessmentKey(base));
   });
 });
 

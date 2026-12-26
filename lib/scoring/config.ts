@@ -66,6 +66,7 @@ export const WeightsSchema = z.object({
   location: z.number().min(0).optional(),
   freshness: z.number().min(0).optional(),
   deadlineUrgency: z.number().min(0).optional(),
+  pay: z.number().min(0).optional(),
 });
 
 export const ScoringConfigSchema = z.object({
@@ -125,12 +126,25 @@ export const ScoringConfigSchema = z.object({
     pastFraction: FractionSchema,
     missingFraction: FractionSchema,
   }),
+  pay: z
+    .object({
+      maxPoints: z.number().positive(),
+      /** Dollars per hour that earn nothing, and that earn the full points; a straight line between. */
+      hourlyAtZero: z.number().min(0),
+      hourlyAtFull: z.number().positive(),
+      missingFraction: FractionSchema,
+      missingLabel: z.string().min(1),
+    })
+    .refine((p) => p.hourlyAtFull > p.hourlyAtZero, { message: "hourlyAtFull must be above hourlyAtZero" }),
   disqualifiers: z.object({
     advancedDegrees: z.object({
       reasonPrefix: z.string().optional(),
       bachelorsExempt: z.boolean(),
       bachelorsExemptNote: z.string().optional(),
       bachelorPatterns: PatternsSchema,
+      mastersNote: z.string().optional(),
+      /** Set when postings that accept master's students are open to the user too. */
+      mastersPatterns: PatternsSchema.optional(),
       degrees: z
         .array(
           z.object({
@@ -171,6 +185,9 @@ export const ScoringConfigSchema = z.object({
   llm: z.object({
     enabled: z.boolean(),
     model: z.string().min(1),
+    effort: z.enum(["low", "medium", "high", "xhigh", "max"]),
+    /** Who the score is for, one statement per line. See also loadPrivateCandidate. */
+    candidate: z.array(z.string().trim().min(1)).min(1),
     maxAdjustment: z.number().int().min(0),
     maxPostingTextChars: z.number().int().positive(),
     maxRationaleChars: z.number().int().positive(),
@@ -181,7 +198,7 @@ export const ScoringConfigSchema = z.object({
 export type ScoringConfig = z.infer<typeof ScoringConfigSchema>;
 export type ComponentName = keyof z.infer<typeof WeightsSchema>;
 
-/** The six weighted components, in breakdown order. */
+/** The weighted components, in breakdown order. */
 export const COMPONENT_NAMES = [
   "techFit",
   "roleType",
@@ -189,6 +206,7 @@ export const COMPONENT_NAMES = [
   "location",
   "freshness",
   "deadlineUrgency",
+  "pay",
 ] as const satisfies readonly ComponentName[];
 
 // ---------------------------------------------------------------------------
@@ -210,6 +228,28 @@ function resolveConfigPath(): string {
  * re-resolves on every call so a late env change still takes effect.
  */
 export const SCORING_CONFIG_PATH: string = resolveConfigPath();
+
+/** Kept beside scoring.json, out of git: what Claude should know about the user but the public repo shouldn't. */
+const PRIVATE_CANDIDATE_FILE = "candidate.private.txt";
+const MAX_PRIVATE_CANDIDATE_CHARS = 2000;
+
+/** The private lines about the candidate, or [] when there is no such file. */
+export function loadPrivateCandidate(
+  readFile: (filePath: string) => string = (filePath) => readFileSync(filePath, "utf8"),
+): string[] {
+  let text: string;
+  try {
+    text = readFile(path.join(path.dirname(resolveConfigPath()), PRIVATE_CANDIDATE_FILE));
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw err;
+  }
+  return text
+    .slice(0, MAX_PRIVATE_CANDIDATE_CHARS)
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line !== "" && !line.startsWith("#"));
+}
 
 // ---------------------------------------------------------------------------
 // Hashing

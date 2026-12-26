@@ -62,7 +62,7 @@ describe("buildQueryOptions — the lockdown", () => {
 
   it("delivers the prompt verbatim: no @path file expansion, no slash commands", () => {
     // tools: [] does NOT stop the CLI expanding "@/path" mentions into
-    // context; only this does (SDK 0.3.283 docs for verbatimPrompts).
+    // context; only this does (SDK docs for verbatimPrompts).
     expect(options.verbatimPrompts).toBe(true);
   });
 
@@ -185,15 +185,24 @@ describe("createDraftClient", () => {
     expect((err as DraftClientError).resetsAt).toEqual(new Date(1_790_000_000_000));
   });
 
-  it("takes the model and output cap per call, and thinking per client", async () => {
+  it("takes the model, effort and output cap per call, and leaves the rest to the defaults", async () => {
     const seen: Array<{ prompt: string; options?: Options }> = [];
-    const client = createDraftClient({ env, thinking: { type: "disabled" }, queryImpl: fake([success("ok")], seen) });
-    await client.complete({ system: "S", prompt: "P", model: "claude-haiku-4-5", maxOutputTokens: 512 });
+    const client = createDraftClient({ env, queryImpl: fake([success("ok")], seen) });
+    await client.complete({ system: "S", prompt: "P", model: "claude-x", effort: "low", maxOutputTokens: 512 });
     await client.complete({ system: "S", prompt: "P" });
-    expect(seen[0].options).toMatchObject({ model: "claude-haiku-4-5", thinking: { type: "disabled" } });
+    expect(seen[0].options).toMatchObject({ model: "claude-x", effort: "low" });
     expect(seen[0].options?.env?.CLAUDE_CODE_MAX_OUTPUT_TOKENS).toBe("512");
     expect(seen[1].options?.model).toBe("claude-sonnet-5");
+    expect(seen[1].options).not.toHaveProperty("effort");
     expect(seen[1].options?.env).not.toHaveProperty("CLAUDE_CODE_MAX_OUTPUT_TOKENS");
+    expect(seen[1].options?.env).not.toHaveProperty("DISABLE_PROMPT_CACHING");
+  });
+
+  it("skips the prompt cache when the client asks", async () => {
+    const seen: Array<{ prompt: string; options?: Options }> = [];
+    const client = createDraftClient({ env, cachePrompt: false, queryImpl: fake([success("ok")], seen) });
+    await client.complete({ system: "S", prompt: "P" });
+    expect(seen[0].options?.env?.DISABLE_PROMPT_CACHING).toBe("1");
   });
 
   it("reports plan usage when Claude does, counting paid extra usage as all of it", async () => {
@@ -210,6 +219,20 @@ describe("createDraftClient", () => {
     });
     await client.complete({ system: "S", prompt: "P" });
     expect(used).toEqual([0.92, 1]);
+  });
+
+  it("keeps an answer made on paid extra usage, where the plan's own limit reads as rejected", async () => {
+    const used: number[] = [];
+    const client = createDraftClient({
+      env,
+      onPlanUsage: (share) => used.push(share),
+      queryImpl: fake([
+        { type: "rate_limit_event", rate_limit_info: { status: "rejected", isUsingOverage: true } },
+        success("paid for"),
+      ] as never),
+    });
+    await expect(client.complete({ system: "S", prompt: "P" })).resolves.toBe("paid for");
+    expect(used).toEqual([1]);
   });
 
   it("ignores an allowed / warning rate-limit event", async () => {
@@ -229,6 +252,15 @@ describe("createDraftClient", () => {
       queryImpl: fake([{ type: "result", subtype: "error_max_turns", is_error: true, errors: [] }] as never),
     });
     await expect(bad.complete({ system: "S", prompt: "P" })).rejects.toMatchObject({ kind: "BadOutput" });
+    // An API error comes back as a "success" that says what went wrong.
+    const api = createDraftClient({
+      env,
+      queryImpl: fake([{ type: "result", subtype: "success", is_error: true, result: "API Error: 529 overloaded" }] as never),
+    });
+    await expect(api.complete({ system: "S", prompt: "P" })).rejects.toMatchObject({
+      kind: "BadOutput",
+      message: "Claude didn't finish (API Error: 529 overloaded).",
+    });
     const none = createDraftClient({ env, queryImpl: fake([]) });
     await expect(none.complete({ system: "S", prompt: "P" })).rejects.toMatchObject({ kind: "BadOutput" });
   });

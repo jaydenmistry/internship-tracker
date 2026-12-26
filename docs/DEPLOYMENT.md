@@ -391,6 +391,34 @@ cd ~/docker/stacks/apps && docker compose run --rm --entrypoint sh -e PGDATABASE
 
 ---
 
+## After changing the scoring model, prompt or your details
+
+Weights in `config/scoring.json` apply on the next run by themselves. Claude's
+saved answers don't: a new `llm.model`, `llm.effort` or `llm.candidate`, or an
+edited `config/candidate.private.txt`, is used for new postings only until you
+ask for the old ones to be read again:
+
+```bash
+docker compose exec tracker-worker node -e "fetch('http://127.0.0.1:8081/reread',{method:'POST'}).then(r=>r.text()).then(console.log)"
+docker compose logs -f tracker-worker | grep -E "re-read|stage 2"
+```
+
+It takes one call per open posting on your Claude plan, a few seconds each, so
+about two hours for 1,900 postings, and the hourly cycles wait until it is
+done. It stops at 90% of a usage window, the weekly one included, and carries on
+in later cycles by itself, at most `LLM_MAX_CALLS_PER_RUN` postings each; ask
+again to go faster. Every posting keeps its old score until its new one is in.
+
+Editing the model, prompt or details again before it finishes cancels what is
+left; ask again for the new version. To cancel it outright, delete the
+`scoring.reread` row from the `Setting` table and restart the worker.
+
+`config/candidate.private.txt` holds what Claude should know about you that a
+public repo shouldn't, one statement per line, such as your citizenship. Git and
+the image build both ignore it. Create it on the server, next to `scoring.json`,
+readable by uid 1000 (the containers' user); one they can't read stops scoring
+with an error.
+
 ## Changing the database password later
 
 `TRACKER_DB_PASSWORD` initialises Postgres on **first boot only**. Editing it
