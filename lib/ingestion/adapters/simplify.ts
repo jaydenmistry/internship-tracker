@@ -8,13 +8,14 @@ import {
   type RecordNormalizeResult,
   type SourceAdapter,
 } from "./types";
+import { isWantedTerm, WANTED_TERMS } from "../terms";
 
 /**
  * Simplify (SimplifyJobs/Summer2027-Internships) adapter.
  *
  * Primary source: `.github/scripts/listings.json` on the `dev` branch — a JSON
- * array of listing objects. We keep entries whose `terms` include
- * "Summer 2027" and that are `is_visible`, INCLUDING `active === false` ones
+ * array of listing objects, for every term. We keep entries for a term we track
+ * (../terms.ts) that are `is_visible`, INCLUDING `active === false` ones
  * (the pipeline needs those for likely-closed detection).
  *
  * The FAANG+ (🔥) marker exists only in the README, so a light second pass
@@ -31,7 +32,6 @@ const README_URL =
   "https://raw.githubusercontent.com/SimplifyJobs/Summer2027-Internships/dev/README.md";
 
 const SOURCE_ID = "simplify";
-const TARGET_TERM = "Summer 2027";
 
 /** README legend markers. 🔥 lives on the company cell; the rest on role/company text. */
 const MARKER_FAANG = "🔥";
@@ -58,12 +58,12 @@ function unixSecondsToDate(value: unknown): Date | undefined {
     : undefined;
 }
 
-/** The S27 + visibility filter. Inactive entries are deliberately kept. */
+/** The term + visibility filter. Inactive entries are deliberately kept. */
 function isWanted(entry: unknown): entry is Dict {
   return (
     isDict(entry) &&
     Array.isArray(entry.terms) &&
-    entry.terms.includes(TARGET_TERM) &&
+    entry.terms.some((term) => typeof term === "string" && isWantedTerm(term)) &&
     entry.is_visible === true
   );
 }
@@ -133,7 +133,7 @@ export function normalizeSimplifyRecord(
   if (!isWanted(entry)) {
     return {
       ok: false,
-      error: `entry is not a visible ${TARGET_TERM} listing`,
+      error: `entry is not a visible listing for ${WANTED_TERMS.join(", ")}`,
     };
   }
   const result = NormalizedListingSchema.safeParse(toCandidate(entry, faangKeys));
@@ -256,7 +256,8 @@ export function parseReadmeTables(
       title,
       url,
       locations,
-      terms: [TARGET_TERM],
+      // This README is the Summer 2027 list; the other terms have their own.
+      terms: ["Summer 2027"],
       sponsorship,
       degrees,
       active,
@@ -343,6 +344,9 @@ export const simplifyAdapter: SourceAdapter = {
     return {
       listings: parseReadmeTables(readmeText, ctx),
       rawPayload: readmeText,
+      // It lists Summer 2027 only, under other ids, so a listing missing from it
+      // isn't gone: count every known one as seen.
+      unverified: [""],
     };
   },
 };

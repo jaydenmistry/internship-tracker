@@ -97,7 +97,8 @@ export interface AdapterResult {
    * sourceUid prefixes this run could NOT check (a board that failed to load):
    * their existing records count as seen, so one site's outage can't mark the
    * listings only it carries as likely closed. An adapter that reads one
-   * feed fails the whole run instead and never needs this.
+   * feed fails the whole run instead; Simplify uses "" (everything) when it
+   * falls back to a page that lists only part of the feed.
    */
   unverified?: string[];
 }

@@ -19,6 +19,7 @@ import {
 } from "@/lib/ingestion/normalize";
 import { decideMerge, type MergeCandidate } from "@/lib/ingestion/dedupe";
 import { fetchDetail, type DetailContext, type DetailResult } from "@/lib/ingestion/detail";
+import { isWantedTerm } from "@/lib/ingestion/terms";
 import type { Listing } from "@/generated/prisma/client";
 
 const DEFAULT_USER_AGENT = () =>
@@ -92,7 +93,7 @@ export function sha256(text: string): string {
 const defaultDetailSelector = (listing: DetailCandidate): boolean =>
   !listing.dismissed &&
   !listing.likelyClosed &&
-  (listing.terms.length === 0 || listing.terms.includes("Summer 2027")) &&
+  (listing.terms.length === 0 || listing.terms.some(isWantedTerm)) &&
   (listing.category === null || /software|engineering|swe/i.test(listing.category));
 
 /** Exported for the merge-split path, which resolves the same company row. */

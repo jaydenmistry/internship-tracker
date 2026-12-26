@@ -24,6 +24,7 @@ import {
   type NormalizedListing,
   type RecordNormalizeResult,
 } from "@/lib/ingestion/adapters/types";
+import { isWantedTerm, isWantedYear } from "@/lib/ingestion/terms";
 
 export const BOARDS_SOURCE_ID = "job-boards";
 
@@ -124,9 +125,6 @@ const TECH_RE =
 const SEASON_RE = /\b(summer|fall|autumn|winter|spring)\s*'?(\d{4}|\d{2})\b/gi;
 const YEAR_RE = /\b(20\d{2})\b/g;
 
-/** The term this app tracks; other seasons' postings are dropped, like Simplify's. */
-export const TARGET_TERM = "Summer 2027";
-
 /**
  * "Software Engineer Intern (Summer 2027)" → ["Summer 2027"]. A title naming
  * no season gives [] (the detail selector and scoring treat that as unknown,
@@ -143,16 +141,16 @@ export function termsFromTitle(title: string): string[] {
 }
 
 /**
- * Keep: a tech internship that isn't explicitly for another term. A title
- * naming a season keeps only the target term ("Fall 2026" goes); one naming
- * only a year keeps only the target year ("(2026)" goes, "(2027)" stays).
+ * Keep: a tech internship that isn't explicitly for a term we don't track. A
+ * title naming seasons needs one we do ("Fall 2026" goes); one naming only a
+ * year needs one of those terms' years ("(2026)" goes, "(2027)" stays).
  */
 export function isWantedInternship(title: string, internFlag = false): boolean {
   if (!(internFlag || INTERN_RE.test(title)) || !TECH_RE.test(title)) return false;
   const terms = termsFromTitle(title);
-  if (terms.length > 0) return terms.includes(TARGET_TERM);
+  if (terms.length > 0) return terms.some(isWantedTerm);
   const years = [...title.matchAll(YEAR_RE)].map((m) => m[1]);
-  return years.length === 0 || years.includes(TARGET_TERM.slice(-4));
+  return years.length === 0 || years.some(isWantedYear);
 }
 
 /* ------------------------------------------------------------------ */

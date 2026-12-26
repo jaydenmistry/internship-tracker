@@ -83,6 +83,10 @@ describe("which postings are kept", () => {
     ["Finance Operator Intern", false],
     // Another term.
     ["Software Engineer Intern (Fall 2026)", false],
+    ["Software Engineer Co-op (Fall 2027)", true],
+    ["Software Engineer Intern - Spring 2028", true],
+    ["Software Engineer Intern (Spring 2027 / Fall 2027)", true],
+    ["Software Engineer Intern (2028)", true],
     ["Software Engineer Intern, Winter 2027", false],
     ["Software Engineer Intern (2026)", false],
   ])("%s → %s", (title, kept) => {

@@ -4,6 +4,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   extractFaangCompanies,
+  normalizeSimplifyRecord,
   simplifyAdapter,
 } from "@/lib/ingestion/adapters/simplify";
 import {
@@ -16,8 +17,8 @@ const listingsFixture = readFileSync(path.join(FIXTURES, "listings.sample.json")
 const readmeFixture = readFileSync(path.join(FIXTURES, "readme.sample.md"), "utf8");
 
 /**
- * Hand-counted from listings.sample.json: entries whose terms include
- * "Summer 2027" AND is_visible === true (active AND inactive alike):
+ * Hand-counted from listings.sample.json: entries for a term we track (all of
+ * them Summer 2027) AND is_visible === true (active AND inactive alike):
  * Aquatic Capital, Salesforce x2, Ellipsis Labs, Fiserv, Kroll, IMC,
  * Grant Thornton, Optiver x2, Perpay, Mercor, Upstart, AMD x3, Anduril,
  * Palantir x2 = 19, of which Fiserv, Kroll, Grant Thornton and Upstart
@@ -89,6 +90,19 @@ function entry(overrides: Record<string, unknown> = {}): Record<string, unknown>
 }
 
 describe("simplifyAdapter — primary listings.json path", () => {
+  it.each([
+    [["Fall 2027"], true],
+    [["Winter 2028", "Spring 2028", "Summer 2028"], true],
+    [["Spring 2027", "Fall 2027"], true],
+    [["Spring 2027"], false],
+    [["Summer 2026"], false],
+    [["N/A"], false],
+  ])("terms %j → kept: %s", (terms, kept) => {
+    const result = normalizeSimplifyRecord(entry({ terms }));
+    expect(result.ok).toBe(kept);
+    if (result.ok) expect(result.listing.terms).toEqual(terms);
+  });
+
   it("keeps exactly the Summer 2027 + is_visible entries, including inactive ones", async () => {
     const { ctx } = makeCtx({
       listings: { body: listingsFixture },
@@ -264,6 +278,8 @@ describe("simplifyAdapter — README table fallback", () => {
 
       expect(logs.some((m) => m.includes("fallback"))).toBe(true);
       expect(result.rawPayload).toBe(readmeFixture);
+      // The README lists one term under other ids: nothing missing from it is gone.
+      expect(result.unverified).toEqual([""]);
       expect(result.listings.length).toBeGreaterThanOrEqual(10);
       for (const listing of result.listings) {
         // Every fallback row must round-trip through the frozen contract.
