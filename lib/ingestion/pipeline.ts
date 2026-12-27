@@ -619,31 +619,45 @@ function siteOfUrl(url: string): string {
   }
 }
 
-/** Refusals in a row (HTTP 429) before a site's remaining postings wait for the next run. */
-const MAX_REFUSALS = 3;
+/**
+ * How a site that answers HTTP 429 is treated. Workday turns away up to half of
+ * what it's asked, the same company saying yes, no and yes again within a
+ * minute, so one refusal says little: each one in a row doubles the wait before
+ * the next request, and only a long streak ends the site's turn. The run has to
+ * end within the hour as well, so no site gets more than a quarter of one.
+ */
+const MAX_REFUSALS = 8;
+const MAX_SITE_MS = 15 * 60 * 1000;
+const waitAfterRefusals = (inARow: number): number => Math.min(60_000, 1000 * 2 ** (inARow - 1));
+/** A refused posting is asked for again a few runs later, not the next day. */
+const REFUSED_RETRY_HOURS = 3;
 
 /**
  * Run `work` over `items` with one queue per site and up to `concurrency`
  * sites in flight. Requests to one site stay strictly sequential (on top of
  * net.ts's spacing), so going wider only ever means more *sites* at once, never
- * more pressure on any one of them. A site that keeps refusing is left alone
- * for the rest of the run; returns how many items that skipped.
+ * more pressure on any one of them. Returns how many items were left for the
+ * next run, by a site that kept refusing or ran out of time.
  */
 async function forEachBySite<T extends { url: string }>(
   items: readonly T[],
   concurrency: number,
+  sleep: (ms: number) => Promise<void>,
   work: (item: T) => Promise<"refused" | "done">,
 ): Promise<number> {
   const pending = [...Map.groupBy(items, (item) => siteOfUrl(item.url)).values()];
   let skipped = 0;
   const lanes = Array.from({ length: Math.max(1, Math.min(concurrency, pending.length)) }, async () => {
     for (let queue = pending.shift(); queue; queue = pending.shift()) {
+      const started = Date.now();
       let refusals = 0;
       for (const [i, item] of queue.entries()) {
+        if (refusals >= MAX_REFUSALS || Date.now() - started > MAX_SITE_MS) {
+          skipped += queue.length - i;
+          break;
+        }
+        if (refusals > 0) await sleep(waitAfterRefusals(refusals));
         refusals = (await work(item)) === "refused" ? refusals + 1 : 0;
-        if (refusals < MAX_REFUSALS) continue;
-        skipped += queue.length - i - 1;
-        break;
       }
     }
   });
@@ -739,6 +753,7 @@ async function runDetailStage(
   const concurrency = Math.max(1, Math.floor(envNumber("DETAIL_CONCURRENCY", 8)));
   const staleBefore = new Date(now.getTime() - refetchDays * 24 * 60 * 60 * 1000);
   const retryBefore = new Date(now.getTime() - TRANSIENT_RETRY_HOURS * 60 * 60 * 1000);
+  const refusedBefore = new Date(now.getTime() - REFUSED_RETRY_HOURS * 60 * 60 * 1000);
 
   // Narrow select: only what the selector needs (postingText alone can be
   // 20KB/row). Never-fetched listings first, then stalest refetches, so a
@@ -758,6 +773,7 @@ async function runDetailStage(
             { detailFetchedAt: null },
             { detailFetchedAt: { lt: staleBefore }, detailFetchStatus: { notIn: GONE_STATUSES } },
             { detailFetchedAt: { lt: retryBefore }, detailFetchStatus: { in: TRANSIENT_STATUSES } },
+            { detailFetchedAt: { lt: refusedBefore }, detailFetchStatus: "http_429" },
           ],
         },
       ],
@@ -796,7 +812,7 @@ async function runDetailStage(
 
   let fetched = 0;
   let errors = 0;
-  const skipped = await forEachBySite(selected, concurrency, async (listing) => {
+  const skipped = await forEachBySite(selected, concurrency, ctx.sleep, async (listing) => {
     let result: DetailResult;
     try {
       result = await fetchDetail(listing.url, ctx);
@@ -817,7 +833,7 @@ async function runDetailStage(
     if (result.status !== "ok") errors += 1;
     return outcome;
   });
-  if (skipped > 0) log(`[detail] left ${skipped} posting(s) for the next run: their sites are refusing requests`);
+  if (skipped > 0) log(`[detail] left ${skipped} posting(s) for the next run: their sites kept refusing or ran out of time`);
   return { fetched, errors };
 }
 

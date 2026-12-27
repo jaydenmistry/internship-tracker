@@ -3,7 +3,7 @@ import { siteOf } from "@/lib/ingestion/detail/net";
 
 describe("siteOf — what counts as one site for the rate limit", () => {
   it.each([
-    // Every company on Workday is one service with one limit.
+    // Every company on Workday is one service, asked at one pace.
     ["nvidia.wd5.myworkdayjobs.com", "myworkdayjobs.com"],
     ["ge.wd1.myworkdayjobs.com", "myworkdayjobs.com"],
     ["boards-api.greenhouse.io", "greenhouse.io"],

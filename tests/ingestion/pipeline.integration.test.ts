@@ -452,42 +452,76 @@ describe.skipIf(!hasDb)("ingestion pipeline (integration)", () => {
     expect(retried.postingText).toContain("Build things.");
   });
 
-  it("stops asking a site that keeps refusing, and gives the best postings its answers", async () => {
-    const { runDetailFetch } = await import("@/lib/ingestion/pipeline");
-    const job = (company: string, n: number) =>
-      listing({
-        sourceUid: `wd-${n}`,
-        company,
-        title: `Software Engineer Intern ${n}`,
-        url: `https://${company.toLowerCase()}.wd1.myworkdayjobs.com/Careers/job/Atlanta/Role_R${1000 + n}`,
-        raw: { n },
-      });
-    const elsewhere = listing({ sourceUid: "gh", company: "Globex", url: "https://boards.greenhouse.io/globex/jobs/77" });
-    await runIngestion({
-      adapterOverride: [fakeAdapter("fake-a", [1, 2, 3, 4, 5].map((n) => job(`Co${n}`, n)).concat(elsewhere))],
-      skipDetail: true,
-      log: quiet,
-    });
-    // Best first, whatever order they arrived in.
-    for (const n of [1, 2, 3, 4, 5]) {
-      await prisma.listing.updateMany({ where: { url: { contains: `R${1000 + n}` } }, data: { gateScore: n * 10 } });
+  describe("a site that refuses (HTTP 429)", () => {
+    /** `count` postings at as many companies on Workday, better ones later, and one on Greenhouse. */
+    async function seedWorkday(count: number) {
+      const numbers = Array.from({ length: count }, (_, i) => i + 1);
+      const jobs = numbers.map((n) =>
+        listing({
+          sourceUid: `wd-${n}`,
+          company: `Co${n}`,
+          title: `Software Engineer Intern ${n}`,
+          url: `https://co${n}.wd1.myworkdayjobs.com/Careers/job/Atlanta/Role_R${1000 + n}`,
+          raw: { n },
+        }),
+      );
+      const elsewhere = listing({ sourceUid: "gh", company: "Globex", url: "https://boards.greenhouse.io/globex/jobs/77" });
+      await runIngestion({ adapterOverride: [fakeAdapter("fake-a", [...jobs, elsewhere])], now: NOW, skipDetail: true, log: quiet });
+      for (const n of numbers) {
+        await prisma.listing.updateMany({ where: { url: { endsWith: `R${1000 + n}` } }, data: { gateScore: 30 + n } });
+      }
     }
-    const asked: string[] = [];
-    const fetchStub: typeof fetch = async (input) => {
-      const url = String(input);
-      if (url.endsWith("/robots.txt")) return new Response("", { status: 404 });
-      asked.push(new URL(url).hostname.split(".")[0]);
-      return url.includes("myworkdayjobs")
-        ? new Response("slow down", { status: 429 })
-        : new Response(JSON.stringify({ content: "&lt;p&gt;Build things.&lt;/p&gt;" }), { status: 200 });
-    };
-    await runDetailFetch({ fetchImpl: fetchStub, selector: () => true, log: quiet, sleep: async () => {} });
+    const NOW = new Date("2026-12-27T08:00:00Z");
+    const hoursLater = (h: number) => new Date(NOW.getTime() + h * 60 * 60 * 1000);
 
-    // Several companies, one refusing site: it isn't asked again this run.
-    expect(asked.filter((a) => a.startsWith("co"))).toEqual(["co5", "co4", "co3"]);
-    expect(asked).toContain("boards-api");
-    const left = await prisma.listing.findMany({ where: { detailFetchedAt: null }, orderBy: { gateScore: "asc" } });
-    expect(left.map((l) => l.gateScore)).toEqual([10, 20]);
+    /** Runs the detail stage; `refuses` decides by how many Workday requests came before. */
+    async function fetchDetails(refuses: (nth: number) => boolean, now = NOW) {
+      const { runDetailFetch } = await import("@/lib/ingestion/pipeline");
+      const asked: string[] = [];
+      const waits: number[] = [];
+      const fetchImpl: typeof fetch = async (input) => {
+        const url = String(input);
+        if (url.endsWith("/robots.txt")) return new Response("", { status: 404 });
+        const company = new URL(url).hostname.split(".")[0];
+        const nth = asked.filter((a) => a.startsWith("co")).length;
+        asked.push(company);
+        if (!company.startsWith("co")) {
+          return new Response(JSON.stringify({ content: "&lt;p&gt;Build things.&lt;/p&gt;" }), { status: 200 });
+        }
+        return refuses(nth)
+          ? new Response("slow down", { status: 429 })
+          : new Response(JSON.stringify({ jobPostingInfo: { jobDescription: "<p>Build things.</p>" } }), { status: 200 });
+      };
+      await runDetailFetch({ now, fetchImpl, selector: () => true, log: quiet, sleep: async (ms) => void waits.push(ms) });
+      return { workday: asked.filter((a) => a.startsWith("co")), asked, waits };
+    }
+
+    it("is asked more and more slowly, and left for the next run after a long streak", async () => {
+      await seedWorkday(10);
+      const { workday, asked, waits } = await fetchDetails(() => true);
+      // Eight companies, one site. Best first, whatever order they arrived in.
+      expect(workday).toEqual(["co10", "co9", "co8", "co7", "co6", "co5", "co4", "co3"]);
+      expect(waits).toEqual(expect.arrayContaining([1000, 2000, 4000, 8000, 16_000, 32_000, 60_000]));
+      expect(asked).toContain("boards-api");
+      const left = await prisma.listing.findMany({ where: { detailFetchedAt: null }, orderBy: { gateScore: "asc" } });
+      expect(left.map((l) => l.gateScore)).toEqual([31, 32]);
+    });
+
+    it("isn't given up on while it still answers some", async () => {
+      await seedWorkday(12);
+      // Three refusals to every answer.
+      const { workday } = await fetchDetails((nth) => nth % 4 !== 3);
+      expect(workday).toHaveLength(12);
+      expect(await prisma.listing.count({ where: { url: { contains: "workday" }, detailFetchStatus: "ok" } })).toBe(3);
+    });
+
+    it("gets the refused ones again a few hours later, not the next day", async () => {
+      await seedWorkday(1);
+      expect((await fetchDetails(() => true)).workday).toHaveLength(1);
+      expect((await fetchDetails(() => false, hoursLater(2))).workday).toHaveLength(0);
+      expect((await fetchDetails(() => false, hoursLater(4))).workday).toHaveLength(1);
+      expect((await prisma.listing.findFirstOrThrow({ where: { url: { contains: "workday" } } })).detailFetchStatus).toBe("ok");
+    });
   });
 
   it("gives no site more than half of a run, so a long queue can't keep the others waiting", async () => {

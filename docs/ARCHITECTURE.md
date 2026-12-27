@@ -90,10 +90,14 @@ fetched → no text. At one point only 22 of ~2,860 listings had ever been fetch
   gets more than half of a run.
 - **One queue per site, not per hostname** (`siteOf` in
   `lib/ingestion/detail/net.ts`): every Workday customer has its own subdomain
-  but they are one service, and hundreds of them at once got nearly all of the
-  requests refused. Each site is asked once a second, eight sites at a time.
-- **A site that refuses three times in a row is left alone for the run**
-  (`MAX_REFUSALS`). What wasn't asked for isn't marked as tried, so the next run
+  but they are one service, and hundreds of requests at once got nearly all of
+  them refused. Each site is asked once a second, eight sites at a time.
+- **A refusal (HTTP 429) slows a site down, and only a streak stops it.** Each
+  one in a row doubles the wait before the next request, eight end the site's
+  turn, and no site gets more than fifteen minutes. Workday turns away up to half
+  of what it's asked, more or less at random, so an earlier rule of stopping at
+  three gave up within seconds. A refused posting is asked for again after three
+  hours; what wasn't reached isn't marked as tried, so the next run
   picks it up. A large batch of Workday postings fills in over several runs.
 
 ---
