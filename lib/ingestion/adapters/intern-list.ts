@@ -1,5 +1,6 @@
 import * as cheerio from "cheerio";
 import { z } from "zod";
+import { trackOf } from "@/lib/tracks";
 import {
   NormalizedListingSchema,
   type AdapterResult,
@@ -148,6 +149,7 @@ export function normalizeInternListRecord(rawJob: unknown): RecordNormalizeResul
     candidate = {
       source: SOURCE_ID,
       sourceUid: job.id,
+      track: trackOf(job.title, "INTERNSHIP"),
       company: job.company,
       title: job.title,
       url: canonicalUrl(job.applyUrl),

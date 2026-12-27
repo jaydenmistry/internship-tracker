@@ -20,6 +20,7 @@ export async function createApplicationFor(listingId: string, status: AppStatus,
   const listing = await prisma.listing.findUnique({
     where: { id: listingId },
     select: {
+      track: true,
       title: true,
       url: true,
       requisitionId: true,
@@ -32,6 +33,7 @@ export async function createApplicationFor(listingId: string, status: AppStatus,
   return prisma.application.create({
     data: {
       listingId,
+      track: listing.track,
       status,
       appliedAt: status === "APPLIED" ? now : null,
       companyName: listing.company.name,

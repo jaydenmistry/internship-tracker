@@ -1,5 +1,5 @@
 import type { AlertChannel, AlertKind } from "@/lib/alerts/types";
-import type { AlertSettings } from "@/lib/alerts/settings";
+import { DEFAULT_ALERT_SETTINGS, type AlertSettings } from "@/lib/alerts/settings";
 
 /**
  * Pure presentation data for /alerts. No React, no DOM, no I/O — and no import
@@ -38,13 +38,15 @@ export interface NumberField {
   min: number;
   max: number;
   unit?: string;
+  /** Shown with the full-time switch rather than among the rest. */
+  fullTime?: true;
 }
 
 export const NUMBER_FIELDS: NumberField[] = [
   {
     key: "digestMinScore",
     label: "Digest score minimum",
-    hint: "A new listing needs at least this score to appear in the daily digest.",
+    hint: "A new internship needs at least this score to appear in the daily digest.",
     min: 0,
     max: 100,
   },
@@ -59,7 +61,7 @@ export const NUMBER_FIELDS: NumberField[] = [
   {
     key: "highScoreMin",
     label: "High-score minimum",
-    hint: "At or above this score a listing is alerted immediately, after every cycle.",
+    hint: "At or above this score an internship is alerted immediately, after every cycle.",
     min: 0,
     max: 100,
   },
@@ -85,6 +87,22 @@ export const NUMBER_FIELDS: NumberField[] = [
     min: 1,
     max: 200,
   },
+  {
+    key: "fullTimeDigestMinScore",
+    label: "Full-time digest minimum",
+    hint: "A new full-time role needs at least this score to appear in the daily digest.",
+    min: 0,
+    max: 100,
+    fullTime: true,
+  },
+  {
+    key: "fullTimeHighScoreMin",
+    label: "Full-time high-score minimum",
+    hint: "At or above this score a full-time role is alerted immediately.",
+    min: 0,
+    max: 100,
+    fullTime: true,
+  },
 ];
 
 export interface ToggleField {
@@ -101,10 +119,12 @@ export const TOGGLE_FIELDS: ToggleField[] = [
 export type SettingsForm = Record<NumericKey, string> & {
   discordEnabled: boolean;
   emailEnabled: boolean;
+  fullTimeEnabled: boolean;
 };
 
 export function toForm(settings: AlertSettings): SettingsForm {
-  const form = { discordEnabled: settings.discordEnabled, emailEnabled: settings.emailEnabled } as SettingsForm;
+  const { discordEnabled, emailEnabled, fullTimeEnabled } = settings;
+  const form = { discordEnabled, emailEnabled, fullTimeEnabled } as SettingsForm;
   for (const field of NUMBER_FIELDS) form[field.key] = String(settings[field.key]);
   return form;
 }
@@ -118,16 +138,23 @@ export function fromForm(form: SettingsForm): { ok: true; value: AlertSettings }
   const out: Record<string, number | boolean> = {
     discordEnabled: form.discordEnabled,
     emailEnabled: form.emailEnabled,
+    fullTimeEnabled: form.fullTimeEnabled,
   };
   for (const field of NUMBER_FIELDS) {
     const raw = form[field.key].trim();
     const value = Number(raw);
-    if (raw === "" || !Number.isInteger(value)) {
-      return { ok: false, message: `${field.label} must be a whole number.` };
+    const problem =
+      raw === "" || !Number.isInteger(value)
+        ? "must be a whole number"
+        : value < field.min || value > field.max
+          ? `must be between ${field.min} and ${field.max}`
+          : null;
+    if (problem && field.fullTime && !form.fullTimeEnabled) {
+      // Its box is hidden, so there is nothing on screen to correct.
+      out[field.key] = DEFAULT_ALERT_SETTINGS[field.key];
+      continue;
     }
-    if (value < field.min || value > field.max) {
-      return { ok: false, message: `${field.label} must be between ${field.min} and ${field.max}.` };
-    }
+    if (problem) return { ok: false, message: `${field.label} ${problem}.` };
     out[field.key] = value;
   }
   return { ok: true, value: out as unknown as AlertSettings };

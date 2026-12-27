@@ -8,6 +8,7 @@ import {
 import type { AppStatus } from "@/generated/prisma/enums";
 import { compareTerms } from "@/lib/listings/facets";
 import type { ListingRow } from "@/lib/listings/query";
+import { NEW_GRAD_RE, type Track } from "@/lib/tracks";
 
 /**
  * Everything the main table decides — sorting, filtering, badge and date
@@ -306,6 +307,42 @@ export function hiddenAsDisqualified(row: Pick<TableRow, "disqualified" | "statu
   return row.disqualified && !isTrackedApplied(row.statusKey);
 }
 
+/** A posting that has come down and that you aren't in process for. */
+export function isClosedAway(row: Pick<TableRow, "likelyClosed" | "statusKey">): boolean {
+  return row.likelyClosed && !isTrackedApplied(row.statusKey);
+}
+
+/**
+ * Ruled out on some other ground than having closed. The engine gives closed
+ * postings a reason of their own, so one reason on a closed posting is that one.
+ */
+export function isRuledOut(
+  row: Pick<TableRow, "disqualified" | "disqualifyReasons" | "likelyClosed" | "statusKey">,
+): boolean {
+  return hiddenAsDisqualified(row) && (!isClosedAway(row) || row.disqualifyReasons.length > 1);
+}
+
+// ---------------------------------------------------------------------------
+// Pay and experience — the full-time columns
+// ---------------------------------------------------------------------------
+
+const WORK_HOURS_PER_YEAR = 2080;
+
+/** "$135k", from the dollars per hour the scoring pass read. */
+export function formatSalary(payHourly: number | null): string {
+  return payHourly === null ? "—" : `$${Math.round((payHourly * WORK_HOURS_PER_YEAR) / 1000)}k`;
+}
+
+export function formatExperience(row: Pick<TableRow, "minYears" | "title">): string {
+  if (row.minYears === null) return NEW_GRAD_RE.test(row.title) ? "new grad" : "—";
+  return row.minYears === 0 ? "none" : `${row.minYears}+ yr${row.minYears === 1 ? "" : "s"}`;
+}
+
+/** Least experience first; a role that doesn't say sorts last. */
+function experienceKey(row: TableRow): number | null {
+  return row.minYears ?? (NEW_GRAD_RE.test(row.title) ? 0 : null);
+}
+
 // ---------------------------------------------------------------------------
 // Filtering
 // ---------------------------------------------------------------------------
@@ -354,9 +391,11 @@ export interface FilterState {
    * appear; a word starting with "-" must NOT appear ("-amazon -contract").
    */
   search: string;
-  /** Both default to false: a fresh table shows neither pile. */
+  /** All default to false: a fresh table shows none of these piles. */
   showDisqualified: boolean;
   showDismissed: boolean;
+  /** Closed postings are most of the catalog, so the page only loads them when this is on. */
+  showClosed: boolean;
   /** Off by default: hide listings you've already applied to (any stage, rejections too). */
   hideApplied: boolean;
   chipSaved: boolean;
@@ -393,6 +432,7 @@ export const EMPTY_FILTER: FilterState = {
   search: "",
   showDisqualified: false,
   showDismissed: false,
+  showClosed: false,
   hideApplied: false,
   chipSaved: false,
   chipApplied: false,
@@ -467,8 +507,9 @@ export function makeRowPredicate(
       : [filter.minScore, filter.maxScore];
 
   return (row) => {
-    // Disqualified and dismissed are hidden by default; each has its own toggle.
-    if (hiddenAsDisqualified(row) && !filter.showDisqualified) return false;
+    // Hidden by default, each with its own toggle.
+    if (isRuledOut(row) && !filter.showDisqualified) return false;
+    if (isClosedAway(row) && !filter.showClosed) return false;
     if (row.dismissed && !filter.showDismissed) return false;
     if (filter.hideApplied && hasApplied(row.statusKey)) return false;
 
@@ -677,6 +718,7 @@ export function describeFilters(filter: FilterState): ActiveFilter[] {
   if (filter.fetchIssuesOnly) add("fetch", "couldn't fetch", { fetchIssuesOnly: false });
   if (filter.showDisqualified) add("dq", "showing disqualified", { showDisqualified: false });
   if (filter.showDismissed) add("dismissed", "showing dismissed", { showDismissed: false });
+  if (filter.showClosed) add("closed", "showing closed", { showClosed: false });
   if (filter.hideApplied) add("hideApplied", "hiding applied", { hideApplied: false });
   return out;
 }
@@ -691,6 +733,8 @@ export type SortKey =
   | "company"
   | "role"
   | "location"
+  | "pay"
+  | "experience"
   | "age"
   | "deadline"
   | "status"
@@ -716,6 +760,8 @@ const FIRST_DIR: Record<SortKey, SortDir> = {
   company: "asc",
   role: "asc",
   location: "asc",
+  pay: "desc",
+  experience: "asc",
   age: "asc", // asc = newest first (smallest age)
   deadline: "asc", // asc = soonest first
   status: "asc",
@@ -763,6 +809,10 @@ export function comparatorFor(sort: SortState): Cmp {
       return text((r) => r.title, sort.dir);
     case "location":
       return text((r) => r.location, sort.dir);
+    case "pay":
+      return numericNullsLast((r) => r.payHourly, sort.dir);
+    case "experience":
+      return numericNullsLast(experienceKey, sort.dir);
     // Age is a duration, not an instant: ascending means youngest first, which
     // is the newest timestamp. Negating keeps the column reading as "age".
     case "age":
@@ -818,12 +868,23 @@ export const SORT_PRESETS: SortPreset[] = [
   { label: "Source", sort: { key: "source", dir: "asc" } },
 ];
 
+/** Offered on the full-time side only, where the table has these columns. */
+const FULL_TIME_PRESETS: SortPreset[] = [
+  { label: "Highest pay", sort: { key: "pay", dir: "desc" } },
+  { label: "Least experience asked for", sort: { key: "experience", dir: "asc" } },
+];
+
+export const sortPresets = (track: Track): SortPreset[] =>
+  track === "FULL_TIME" ? [...SORT_PRESETS, ...FULL_TIME_PRESETS] : SORT_PRESETS;
+
 const SORT_KEY_NAMES: Record<SortKey, string> = {
   rank: "rank",
   score: "score",
   company: "company",
   role: "role",
   location: "location",
+  pay: "pay",
+  experience: "experience",
   age: "posted",
   deadline: "deadline",
   status: "status",
@@ -831,7 +892,7 @@ const SORT_KEY_NAMES: Record<SortKey, string> = {
 };
 
 export function sortLabel(sort: SortState): string {
-  const preset = SORT_PRESETS.find((p) => p.sort.key === sort.key && p.sort.dir === sort.dir);
+  const preset = [...SORT_PRESETS, ...FULL_TIME_PRESETS].find((p) => p.sort.key === sort.key && p.sort.dir === sort.dir);
   if (preset) return preset.label;
   return `${SORT_KEY_NAMES[sort.key]} ${sort.dir === "asc" ? "▲" : "▼"}`;
 }
@@ -862,7 +923,7 @@ function list(params: URLSearchParams, key: string): string[] {
 export const VIEW_QUERY_KEYS: ReadonlySet<string> = new Set([
   "q", "saved", "applied", "soon", "high", "status", "source", "cat", "term", "remote", "us",
   "loc", "faang", "posted", "min", "max", "deadline", "text", "fetch", "dq", "dismissed",
-  "noapplied", "sort", "dir",
+  "closed", "noapplied", "sort", "dir",
 ]);
 
 function flag(params: URLSearchParams, key: string): boolean {
@@ -892,6 +953,7 @@ export function viewFromQuery(query: string | URLSearchParams): TableView {
     search: (params.get("q") ?? "").slice(0, 200),
     showDisqualified: flag(params, "dq"),
     showDismissed: flag(params, "dismissed"),
+    showClosed: flag(params, "closed"),
     hideApplied: flag(params, "noapplied"),
     chipSaved: flag(params, "saved"),
     chipApplied: flag(params, "applied"),
@@ -953,6 +1015,7 @@ export function viewToQuery({ filter, sort }: TableView): string {
   setFlag("fetch", filter.fetchIssuesOnly);
   setFlag("dq", filter.showDisqualified);
   setFlag("dismissed", filter.showDismissed);
+  setFlag("closed", filter.showClosed);
   setFlag("noapplied", filter.hideApplied);
 
   if (sort.key !== DEFAULT_SORT.key || sort.dir !== DEFAULT_SORT.dir) {

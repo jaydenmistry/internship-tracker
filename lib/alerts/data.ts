@@ -1,7 +1,8 @@
 import { prisma } from "@/lib/db";
 import { primaryLocation } from "@/lib/listings/location";
 import type { AlertChannel, AlertKind, AlertListing } from "./types";
-import type { AlertSettings } from "./settings";
+import { minimumsFor, type AlertSettings } from "./settings";
+import { TRACKS, type Track } from "@/lib/tracks";
 
 /**
  * Database reads for the alerts package. Everything that touches Prisma lives
@@ -18,6 +19,7 @@ const ALERTABLE = { dismissed: false, disqualified: false, likelyClosed: false }
 
 const SELECT = {
   id: true,
+  track: true,
   title: true,
   locations: true,
   remote: true,
@@ -35,6 +37,7 @@ const SELECT = {
 
 type Row = {
   id: string;
+  track: Track;
   title: string;
   locations: string[];
   remote: boolean;
@@ -59,6 +62,7 @@ type Row = {
 function toAlertListing(l: Row): AlertListing {
   return {
     id: l.id,
+    track: l.track,
     company: l.company?.name ?? "(unknown company)",
     title: l.title,
     location: primaryLocation(l.locations, l.remote),
@@ -83,6 +87,14 @@ function toAlertListing(l: Row): AlertListing {
  */
 const MAX_CANDIDATES = 2000;
 
+/** One condition per alerted track: scoring at or above that track's minimum of this kind. */
+function scoring(settings: AlertSettings, which: "digest" | "high") {
+  return TRACKS.flatMap((track) => {
+    const min = minimumsFor(settings, track);
+    return min ? [{ track, finalScore: { gte: min[which] } }] : [];
+  });
+}
+
 export async function loadAlertCandidates(
   kind: AlertKind,
   settings: AlertSettings,
@@ -91,7 +103,7 @@ export async function loadAlertCandidates(
   if (kind === "DAILY_DIGEST") {
     const cutoff = new Date(now.getTime() - settings.digestLookbackHours * 3_600_000);
     const rows = await prisma.listing.findMany({
-      where: { ...ALERTABLE, finalScore: { gte: settings.digestMinScore }, firstSeen: { gte: cutoff } },
+      where: { ...ALERTABLE, OR: scoring(settings, "digest"), firstSeen: { gte: cutoff } },
       select: SELECT,
       orderBy: [{ finalScore: "desc" }, { firstSeen: "asc" }],
       take: MAX_CANDIDATES,
@@ -101,7 +113,7 @@ export async function loadAlertCandidates(
 
   if (kind === "HIGH_SCORE") {
     const rows = await prisma.listing.findMany({
-      where: { ...ALERTABLE, finalScore: { gte: settings.highScoreMin } },
+      where: { ...ALERTABLE, OR: scoring(settings, "high") },
       select: SELECT,
       orderBy: [{ finalScore: "desc" }, { firstSeen: "asc" }],
       take: MAX_CANDIDATES,
@@ -118,7 +130,7 @@ export async function loadAlertCandidates(
     where: {
       ...ALERTABLE,
       deadline: { gte: from, lte: to },
-      OR: [{ saved: true }, { finalScore: { gte: settings.highScoreMin } }],
+      OR: [{ saved: true }, ...scoring(settings, "high")],
     },
     select: SELECT,
     orderBy: [{ deadline: "asc" }, { finalScore: "desc" }],

@@ -1,11 +1,13 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
   COLUMN_DEFS,
   compactColumns,
-  DEFAULT_LAYOUT,
+  defaultLayout,
   dragShifts,
   dropIndex,
   gridTemplate,
+  layoutCookie,
   MAX_COLUMN_WIDTH,
   moveColumn,
   parseLayout,
@@ -17,13 +19,15 @@ import {
   type TableLayout,
 } from "@/app/listings/table-layout";
 
-const DEFAULT_ORDER = COLUMN_DEFS.map((c) => c.id);
 const cookie = (value: unknown) => encodeURIComponent(JSON.stringify(value));
+
+const DEFAULT_LAYOUT = defaultLayout("INTERNSHIP");
+const DEFAULT_ORDER = DEFAULT_LAYOUT.order;
 
 describe("parseLayout — the cookie is untrusted", () => {
   it("falls back to the default for nothing, garbage and the wrong shape", () => {
     for (const raw of [undefined, null, "", "%", "not json", cookie([1, 2]), cookie({ o: "rank" }), cookie({ w: { rank: "wide" } })]) {
-      expect(parseLayout(raw)).toEqual(DEFAULT_LAYOUT);
+      expect(parseLayout(raw, "INTERNSHIP")).toEqual(DEFAULT_LAYOUT);
     }
   });
 
@@ -32,17 +36,17 @@ describe("parseLayout — the cookie is untrusted", () => {
     layout = toggleColumn(layout, "source");
     layout = resizeColumn(layout, "location", 220);
     layout = toggleToolbarItem(layout, "chip-closing");
-    const raw = serializeLayout(layout);
-    expect(parseLayout(raw)).toEqual(layout);
-    expect(parseLayout(decodeURIComponent(raw))).toEqual(layout);
+    const raw = serializeLayout(layout, "INTERNSHIP");
+    expect(parseLayout(raw, "INTERNSHIP")).toEqual(layout);
+    expect(parseLayout(decodeURIComponent(raw), "INTERNSHIP")).toEqual(layout);
   });
 
   it("writes nothing for the default layout", () => {
-    expect(decodeURIComponent(serializeLayout(DEFAULT_LAYOUT))).toBe("{}");
+    expect(decodeURIComponent(serializeLayout(DEFAULT_LAYOUT, "INTERNSHIP"))).toBe("{}");
   });
 
   it("drops unknown and duplicate ids and restores missing columns in their default place", () => {
-    const layout = parseLayout(cookie({ o: ["score", "rank", "<script>", "score", "role"], h: ["nope", "age", "age"], t: ["views", "bogus", "f-term"] }));
+    const layout = parseLayout(cookie({ o: ["score", "rank", "<script>", "score", "role"], h: ["nope", "age", "age"], t: ["views", "bogus", "f-term"] }), "INTERNSHIP");
     // company follows score, its default predecessor, wherever score now is.
     expect(layout.order).toEqual(["score", "company", "rank", "role", "location", "age", "deadline", "status", "source"]);
     expect(layout.hidden).toEqual(["age"]);
@@ -51,13 +55,45 @@ describe("parseLayout — the cookie is untrusted", () => {
   });
 
   it("never hides the locked role column", () => {
-    expect(parseLayout(cookie({ h: ["role", "company"] })).hidden).toEqual(["company"]);
+    expect(parseLayout(cookie({ h: ["role", "company"] }), "INTERNSHIP").hidden).toEqual(["company"]);
     expect(toggleColumn(DEFAULT_LAYOUT, "role")).toBe(DEFAULT_LAYOUT);
   });
 
   it("clamps widths and ignores unknown columns", () => {
-    const { widths } = parseLayout(cookie({ w: { location: 5, company: 1e9, ghost: 100 } }));
+    const { widths } = parseLayout(cookie({ w: { location: 5, company: 1e9, ghost: 100 } }), "INTERNSHIP");
     expect(widths).toEqual({ location: 64, company: MAX_COLUMN_WIDTH });
+  });
+});
+
+describe("the full-time table's own columns", () => {
+  it("has pay and experience; the internship table doesn't", () => {
+    expect(defaultLayout("FULL_TIME").order).toEqual([
+      "rank", "score", "company", "role", "location", "pay", "experience", "age", "deadline", "status", "source",
+    ]);
+    expect(DEFAULT_LAYOUT.order).not.toContain("pay");
+    expect(layoutCookie("FULL_TIME")).not.toBe(layoutCookie("INTERNSHIP"));
+  });
+
+  it("starts with deadline and source hidden, and remembers when they're brought back", () => {
+    const fresh = parseLayout(undefined, "FULL_TIME");
+    expect(visibleColumns(fresh).map((c) => c.id)).not.toContain("deadline");
+    expect(decodeURIComponent(serializeLayout(fresh, "FULL_TIME"))).toBe("{}");
+    const shown = toggleColumn(toggleColumn(fresh, "deadline"), "source");
+    expect(parseLayout(serializeLayout(shown, "FULL_TIME"), "FULL_TIME").hidden).toEqual([]);
+  });
+
+  it("ignores columns the other table has", () => {
+    const layout = parseLayout(cookie({ o: ["pay", "rank"], h: ["experience"] }), "INTERNSHIP");
+    expect(layout.order).not.toContain("pay");
+    expect(layout.hidden).toEqual([]);
+  });
+});
+
+describe("the phone layout", () => {
+  it("hides every column but the core ones, new ones included", () => {
+    const rule = /\.lt-grid > \[data-col\]:not\(([^)]*)\) \{\s*display: none;/.exec(readFileSync("app/globals.css", "utf8"));
+    const kept = [...rule![1].matchAll(/data-col="(\w+)"/g)].map((m) => m[1]);
+    expect(kept).toEqual(COLUMN_DEFS.filter((c) => c.core).map((c) => c.id));
   });
 });
 

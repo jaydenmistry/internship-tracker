@@ -1,6 +1,7 @@
 import type { SourceAdapter } from "./types";
-import { simplifyAdapter } from "./simplify";
+import { simplifyAdapter, simplifyNewGradAdapter } from "./simplify";
 import { internListAdapter } from "./intern-list";
+import { speedyapplyAdapter } from "./speedyapply";
 import { jobBoardsAdapter } from "./job-boards";
 
 /**
@@ -8,4 +9,10 @@ import { jobBoardsAdapter } from "./job-boards";
  * Job boards run last: they discover new boards from the links the curated
  * sources just brought in, so a company's board is read the run it first appears.
  */
-export const adapters: SourceAdapter[] = [simplifyAdapter, internListAdapter, jobBoardsAdapter];
+export const adapters: SourceAdapter[] = [
+  simplifyAdapter,
+  internListAdapter,
+  simplifyNewGradAdapter,
+  speedyapplyAdapter,
+  jobBoardsAdapter,
+];

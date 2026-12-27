@@ -17,6 +17,7 @@ function listing(overrides: Partial<NormalizedListing> = {}): NormalizedListing 
   return {
     source: "fake",
     sourceUid: "uid-1",
+    track: "INTERNSHIP",
     company: "Stripe",
     title: "Backend Software Engineer Intern",
     url: "https://boards.greenhouse.io/acme/jobs/4242",

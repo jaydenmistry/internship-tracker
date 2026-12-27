@@ -14,6 +14,7 @@ export const TZ = "UTC";
 
 export function listing(overrides: Partial<AlertListing> & { id: string }): AlertListing {
   return {
+    track: "INTERNSHIP",
     company: "Acme",
     title: "Software Engineer Intern",
     location: "Atlanta, GA",

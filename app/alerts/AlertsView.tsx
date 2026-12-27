@@ -15,6 +15,7 @@ import {
   NUMBER_FIELDS,
   TOGGLE_FIELDS,
   toForm,
+  type NumberField,
   type SettingsForm,
 } from "./state";
 
@@ -73,6 +74,26 @@ export default function AlertsView({ settings, recent, channels }: Props) {
     });
   };
 
+  const numberField = (field: NumberField) => (
+    <label key={field.key} className="flex flex-col gap-1">
+      <span className="text-callout text-dim">
+        {field.label}
+        {field.unit && <span className="text-faint"> ({field.unit})</span>}
+      </span>
+      <input
+        type="number"
+        inputMode="numeric"
+        min={field.min}
+        max={field.max}
+        step={1}
+        value={form[field.key]}
+        onChange={(e) => setForm((f) => ({ ...f, [field.key]: e.target.value }))}
+        className="h-8 w-24 rounded-md border border-line bg-canvas px-2.5 text-body tabular-nums"
+      />
+      <span className="text-subhead leading-snug text-faint">{field.hint}</span>
+    </label>
+  );
+
   return (
     <div className="flex flex-col gap-4">
       <section className="card">
@@ -96,25 +117,26 @@ export default function AlertsView({ settings, recent, channels }: Props) {
       <section className="card">
         <Header title="Thresholds" note="Read fresh on every run — the worker picks these up without a restart." />
         <div className="grid gap-x-6 gap-y-3 px-3 py-3 sm:grid-cols-2 lg:grid-cols-3">
-          {NUMBER_FIELDS.map((field) => (
-            <label key={field.key} className="flex flex-col gap-1">
-              <span className="text-callout text-dim">
-                {field.label}
-                {field.unit && <span className="text-faint"> ({field.unit})</span>}
-              </span>
-              <input
-                type="number"
-                inputMode="numeric"
-                min={field.min}
-                max={field.max}
-                step={1}
-                value={form[field.key]}
-                onChange={(e) => setForm((f) => ({ ...f, [field.key]: e.target.value }))}
-                className="h-8 w-24 rounded-md border border-line bg-canvas px-2.5 text-body tabular-nums"
-              />
-              <span className="text-subhead leading-snug text-faint">{field.hint}</span>
-            </label>
-          ))}
+          {NUMBER_FIELDS.filter((f) => !f.fullTime).map(numberField)}
+        </div>
+        <div className="border-t border-line-soft px-3 py-3">
+          <label className="flex items-center gap-2 text-body">
+            <input
+              type="checkbox"
+              checked={form.fullTimeEnabled}
+              onChange={(e) => setForm((f) => ({ ...f, fullTimeEnabled: e.target.checked }))}
+              className="size-3.5 accent-[var(--accent)]"
+            />
+            Alert on full-time roles too
+          </label>
+          <p className="mt-0.5 pl-[1.375rem] text-subhead text-faint">
+            They get their own section in the digest. Closing-soon alerts for one you saved go out either way.
+          </p>
+          {form.fullTimeEnabled && (
+            <div className="mt-3 grid gap-x-6 gap-y-3 pl-[1.375rem] sm:grid-cols-2 lg:grid-cols-3">
+              {NUMBER_FIELDS.filter((f) => f.fullTime).map(numberField)}
+            </div>
+          )}
         </div>
         <div className="flex flex-wrap items-center gap-4 border-t border-line-soft px-4 py-4">
           {TOGGLE_FIELDS.map((toggle) => (

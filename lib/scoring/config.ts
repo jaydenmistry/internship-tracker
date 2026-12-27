@@ -11,6 +11,7 @@ import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { z } from "zod";
+import { TRACKS, type Track } from "@/lib/tracks";
 
 // ---------------------------------------------------------------------------
 // Schema
@@ -67,6 +68,7 @@ export const WeightsSchema = z.object({
   freshness: z.number().min(0).optional(),
   deadlineUrgency: z.number().min(0).optional(),
   pay: z.number().min(0).optional(),
+  experience: z.number().min(0).optional(),
 });
 
 export const ScoringConfigSchema = z.object({
@@ -132,10 +134,27 @@ export const ScoringConfigSchema = z.object({
       /** Dollars per hour that earn nothing, and that earn the full points; a straight line between. */
       hourlyAtZero: z.number().min(0),
       hourlyAtFull: z.number().positive(),
+      /** How the breakdown says it: "$45/hr" or "$95,000 a year". */
+      shownPer: z.enum(["hour", "year"]).optional(),
       missingFraction: FractionSchema,
       missingLabel: z.string().min(1),
     })
     .refine((p) => p.hourlyAtFull > p.hourlyAtZero, { message: "hourlyAtFull must be above hourlyAtZero" }),
+  /** How much experience a role asks for. Left out where it doesn't apply. */
+  experience: z
+    .object({
+      maxPoints: z.number().positive(),
+      /** A title that says it's for new graduates settles it, whatever the posting's years say. */
+      newGradPatterns: PatternsSchema,
+      newGradLabel: z.string().min(1),
+      /** Years asked for, up to and including `upTo`; the first entry that covers them wins. */
+      years: z.array(z.object({ upTo: z.number().int().min(0), fraction: FractionSchema })).min(1),
+      /** This many years or more rules the role out. */
+      ruledOutFrom: z.number().int().min(1),
+      missingFraction: FractionSchema,
+      missingLabel: z.string().min(1),
+    })
+    .optional(),
   disqualifiers: z.object({
     advancedDegrees: z.object({
       reasonPrefix: z.string().optional(),
@@ -168,6 +187,8 @@ export const ScoringConfigSchema = z.object({
           id: z.string().min(1),
           reason: z.string().min(1),
           patterns: PatternsSchema,
+          /** A title matching any of these escapes this rule only. */
+          exemptPatterns: PatternsSchema.optional(),
         }),
       ),
     }),
@@ -207,6 +228,7 @@ export const COMPONENT_NAMES = [
   "freshness",
   "deadlineUrgency",
   "pay",
+  "experience",
 ] as const satisfies readonly ComponentName[];
 
 // ---------------------------------------------------------------------------
@@ -275,6 +297,26 @@ export function hashScoringConfig(config: unknown): string {
 }
 
 // ---------------------------------------------------------------------------
+// Tracks
+// ---------------------------------------------------------------------------
+
+/**
+ * One track's settings laid over the shared ones: objects merge key by key,
+ * lists and plain values replace, and null takes a shared setting away.
+ */
+function overlay(shared: unknown, own: unknown): unknown {
+  const isObject = (v: unknown): v is Record<string, unknown> =>
+    typeof v === "object" && v !== null && !Array.isArray(v);
+  if (!isObject(shared) || !isObject(own)) return own;
+  const out: Record<string, unknown> = { ...shared };
+  for (const [key, value] of Object.entries(own)) {
+    if (value === null) delete out[key];
+    else out[key] = key in out ? overlay(out[key], value) : value;
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
 // Loading
 // ---------------------------------------------------------------------------
 
@@ -293,6 +335,14 @@ function formatIssues(error: z.ZodError): string {
     .join("; ");
 }
 
+export interface LoadedConfig {
+  /** Each track's complete settings: the shared ones, with `tracks.<TRACK>` laid over them. */
+  configs: Record<Track, ScoringConfig>;
+  /** The shared settings, which are the internship side's. */
+  config: ScoringConfig;
+  hash: string;
+}
+
 /**
  * Read, validate and hash the scoring config. Called on every scoring run —
  * there is no module-level cache on purpose.
@@ -303,7 +353,7 @@ function formatIssues(error: z.ZodError): string {
  */
 export function loadScoringConfig(
   readFile: (filePath: string) => string = (filePath) => readFileSync(filePath, "utf8"),
-): { config: ScoringConfig; hash: string } {
+): LoadedConfig {
   const configPath = resolveConfigPath();
 
   let text: string;
@@ -322,13 +372,26 @@ export function loadScoringConfig(
     throw new ScoringConfigError(configPath, `not valid JSON (${detail})`, { cause });
   }
 
-  const result = ScoringConfigSchema.safeParse(parsedJson);
-  if (!result.success) {
-    throw new ScoringConfigError(configPath, formatIssues(result.error), { cause: result.error });
+  const overrides = (parsedJson as { tracks?: Partial<Record<Track, unknown>> } | null)?.tracks ?? {};
+  // Zod drops keys it doesn't know, so a misspelled track would quietly score by the shared settings.
+  const unknown = Object.keys(overrides).filter((key) => !key.startsWith("_") && !TRACKS.some((t) => t === key));
+  if (unknown.length > 0) {
+    throw new ScoringConfigError(configPath, `tracks: no such track as ${unknown.join(", ")} (use ${TRACKS.join(", ")})`);
+  }
+  const configs = {} as Record<Track, ScoringConfig>;
+  for (const track of TRACKS) {
+    const own = overrides[track];
+    // Validated whole, after the overlay: a bad override fails here, by name.
+    const result = ScoringConfigSchema.safeParse(own === undefined ? parsedJson : overlay(parsedJson, own));
+    if (!result.success) {
+      const where = own === undefined ? "" : `tracks.${track}: `;
+      throw new ScoringConfigError(configPath, `${where}${formatIssues(result.error)}`, { cause: result.error });
+    }
+    configs[track] = result.data;
   }
 
-  // Hash the validated config so cosmetic edits (key order, whitespace,
+  // Hash the validated configs so cosmetic edits (key order, whitespace,
   // comment-ish "notes" reordering is still content, so it still counts) do not
   // trigger a pointless rescore.
-  return { config: result.data, hash: hashScoringConfig(result.data) };
+  return { configs, config: configs.INTERNSHIP, hash: hashScoringConfig(configs) };
 }

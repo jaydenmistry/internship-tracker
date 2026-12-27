@@ -4,6 +4,7 @@ import { Ellipsis, Search } from "lucide-react";
 import type { RefObject } from "react";
 import Chip from "@/components/Chip";
 import type { SavedView } from "@/lib/listings/views";
+import type { Track } from "@/lib/tracks";
 import FilterMenu, { PanelHeader, RadioRow } from "./FilterMenu";
 import FiltersMenu, { sectionForFilterKey, type FilterSection, type FiltersMenuState } from "./FiltersMenu";
 import ViewsMenu from "./ViewsMenu";
@@ -15,19 +16,20 @@ import {
   describeFilters,
   EMPTY_FILTER,
   HIGH_SCORE_THRESHOLD,
-  SORT_PRESETS,
   sortLabel,
+  sortPresets,
   type FilterState,
   type SortState,
   type TableRow,
 } from "./table-state";
 
 interface Props {
+  track: Track;
   filter: FilterState;
   onChange: (next: FilterState) => void;
   sort: SortState;
   onSortChange: (next: SortState) => void;
-  /** The whole catalog (with optimistic patches) — facet counts are taken over it. */
+  /** Every loaded row (with optimistic patches) — facet counts are taken over them. */
   rows: readonly TableRow[];
   now: number;
   searchRef: RefObject<HTMLInputElement | null>;
@@ -35,9 +37,12 @@ interface Props {
   onSearchEscape: () => void;
   shown: number;
   total: number;
+  /** More rows are on their way (closed postings, just turned on). */
+  loading: boolean;
   counts: {
     disqualified: number;
     dismissed: number;
+    closed: number;
     sent: number;
     saved: number;
     applied: number;
@@ -59,6 +64,7 @@ interface Props {
 }
 
 export default function Toolbar({
+  track,
   filter,
   onChange,
   sort,
@@ -69,6 +75,7 @@ export default function Toolbar({
   onSearchEscape,
   shown,
   total,
+  loading,
   counts,
   views,
   currentQuery,
@@ -140,6 +147,7 @@ export default function Toolbar({
         </div>
 
         <FiltersMenu
+          track={track}
           state={filtersMenu}
           onStateChange={onFiltersMenu}
           filter={filter}
@@ -156,6 +164,7 @@ export default function Toolbar({
             <span className="mr-1 whitespace-nowrap text-callout text-faint tabular-nums" aria-live="polite">
               <span className="font-semibold text-ink">{shown.toLocaleString("en-US")}</span> of{" "}
               {total.toLocaleString("en-US")}
+              {loading && ", loading more…"}
             </span>
           )}
           {show("sort") && (
@@ -169,7 +178,7 @@ export default function Toolbar({
               {(close) => (
                 <div>
                   <PanelHeader hint="Sort listings by" />
-                  {SORT_PRESETS.map((preset) => (
+                  {sortPresets(track).map((preset) => (
                     <RadioRow
                       key={preset.label}
                       name="sort"
@@ -196,6 +205,7 @@ export default function Toolbar({
 
           {show("views") && (
             <ViewsMenu
+              track={track}
               views={views}
               currentQuery={currentQuery}
               onApply={onApplyView}

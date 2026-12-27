@@ -4,6 +4,7 @@ import Link from "next/link";
 import Badge from "@/components/Badge";
 import type { AppStatus } from "@/generated/prisma/enums";
 import type { TrackerApplication } from "@/lib/applications/tracker";
+import { otherTrack, TRACK_LABELS } from "@/lib/tracks";
 import { absoluteDate, COLUMNS, relativeAge, safeHttpUrl, STATUS_LABELS, STATUS_TONE } from "./state";
 
 /**
@@ -35,13 +36,24 @@ export function ApplyLink({
   );
 }
 
-export function Markers({ app }: { app: TrackerApplication }) {
+export function Markers({ app, onMove }: { app: TrackerApplication; onMove: (app: TrackerApplication) => void }) {
+  const other = TRACK_LABELS[otherTrack(app.track)].toLowerCase();
   return (
     <>
       {app.listingId === null && (
-        <Badge tone="info" title="Manual application: not linked to a scraped listing">
-          manual
-        </Badge>
+        <>
+          <Badge tone="info" title="Manual application: not linked to a scraped listing">
+            manual
+          </Badge>
+          <button
+            type="button"
+            onClick={() => onMove(app)}
+            title={`Track this one under ${other} instead`}
+            className="shrink-0 text-subhead text-faint hover:text-ink"
+          >
+            move to {other}
+          </button>
+        </>
       )}
       {app.likelyClosed && (
         <Badge tone="warn" title="The listing has disappeared from every source; it is likely closed">

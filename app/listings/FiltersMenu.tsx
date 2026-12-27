@@ -11,6 +11,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
 } from "react";
+import type { Track } from "@/lib/tracks";
 import { CheckRow, RadioRow } from "./FilterMenu";
 import {
   DEADLINE_FILTER_LABELS,
@@ -73,6 +74,9 @@ const SECTIONS: ReadonlyArray<{ id: FilterSection; label: string; hint: string }
   { id: "other", label: "Other", hint: "Posting text, and what the table hides by default." },
 ];
 
+/** Terms are for internships: a full-time role starts when you graduate. */
+const sectionsOf = (track: Track) => (track === "FULL_TIME" ? SECTIONS.filter((s) => s.id !== "terms") : SECTIONS);
+
 const FACETS: Partial<Record<FilterSection, FacetField>> = {
   statuses: "statuses",
   sources: "sources",
@@ -101,6 +105,7 @@ const SECTION_OF_KEY: Record<string, FilterSection> = {
   fetch: "other",
   dq: "other",
   dismissed: "other",
+  closed: "other",
   hideApplied: "other",
 };
 
@@ -146,7 +151,7 @@ export function sectionSummary(section: FilterSection, filter: FilterState): str
       return null;
     }
     case "other": {
-      const n = [filter.faangOnly, filter.textOnly, filter.fetchIssuesOnly, filter.showDisqualified, filter.showDismissed, filter.hideApplied]
+      const n = [filter.faangOnly, filter.textOnly, filter.fetchIssuesOnly, filter.showDisqualified, filter.showDismissed, filter.showClosed, filter.hideApplied]
         .filter(Boolean).length;
       return n ? `${n} on` : null;
     }
@@ -171,7 +176,7 @@ function sectionReset(section: FilterSection): Partial<FilterState> {
     case "score":
       return { minScore: null, maxScore: null };
     case "other":
-      return { faangOnly: false, textOnly: false, fetchIssuesOnly: false, showDisqualified: false, showDismissed: false, hideApplied: false };
+      return { faangOnly: false, textOnly: false, fetchIssuesOnly: false, showDisqualified: false, showDismissed: false, showClosed: false, hideApplied: false };
     default:
       return {};
   }
@@ -190,11 +195,12 @@ const inputClass =
   "rounded-md border border-line bg-canvas px-2 py-1 text-callout text-ink placeholder:text-faint focus:border-accent focus:outline-none";
 
 interface Props {
+  track: Track;
   state: FiltersMenuState;
   onStateChange: (next: FiltersMenuState) => void;
   filter: FilterState;
   onChange: (next: FilterState) => void;
-  /** The whole catalog (with optimistic patches) — option counts come from it. */
+  /** Every loaded row (with optimistic patches) — option counts come from them. */
   rows: readonly TableRow[];
   now: number;
   shown: number;
@@ -206,13 +212,14 @@ interface Props {
     highScore: number;
     disqualified: number;
     dismissed: number;
+    closed: number;
     /** Every listing you've sent or skipped: what "Hide applied" hides. */
     sent: number;
     fetchIssues: number;
   };
 }
 
-export default function FiltersMenu({ state, onStateChange, filter, onChange, rows, now, shown, total, counts }: Props) {
+export default function FiltersMenu({ track, state, onStateChange, filter, onChange, rows, now, shown, total, counts }: Props) {
   const { open, section, pane } = state;
   const rootRef = useRef<HTMLDivElement>(null);
   const popRef = useRef<HTMLDivElement>(null);
@@ -224,7 +231,8 @@ export default function FiltersMenu({ state, onStateChange, filter, onChange, ro
 
   const set = (patch: Partial<FilterState>) => onChange({ ...filter, ...patch });
   const active = activeSectionCount(filter);
-  const current = SECTIONS.find((s) => s.id === section) ?? SECTIONS[0];
+  const sections = sectionsOf(track);
+  const current = sections.find((s) => s.id === section) ?? sections[0];
   const currentSummary = sectionSummary(section, filter);
 
   const close = (returnFocus: boolean) => {
@@ -266,17 +274,17 @@ export default function FiltersMenu({ state, onStateChange, filter, onChange, ro
   }, [open, pane, section, backId]);
 
   function onListKeyDown(event: ReactKeyboardEvent) {
-    const at = SECTIONS.findIndex((s) => s.id === section);
-    const focused = SECTIONS.findIndex((s) => tabId(s.id) === (document.activeElement as HTMLElement | null)?.id);
+    const at = sections.findIndex((s) => s.id === section);
+    const focused = sections.findIndex((s) => tabId(s.id) === (document.activeElement as HTMLElement | null)?.id);
     const from = focused === -1 ? at : focused;
     let next: number | null = null;
-    if (event.key === "ArrowDown") next = Math.min(SECTIONS.length - 1, from + 1);
+    if (event.key === "ArrowDown") next = Math.min(sections.length - 1, from + 1);
     else if (event.key === "ArrowUp") next = Math.max(0, from - 1);
     else if (event.key === "Home") next = 0;
-    else if (event.key === "End") next = SECTIONS.length - 1;
+    else if (event.key === "End") next = sections.length - 1;
     if (next === null) return;
     event.preventDefault();
-    const target = SECTIONS[next].id;
+    const target = sections[next].id;
     // Side by side, moving through the list shows each section as it goes;
     // on a phone it only moves focus, and Enter opens the section.
     if (isCompact()) document.getElementById(tabId(target))?.focus();
@@ -342,7 +350,7 @@ export default function FiltersMenu({ state, onStateChange, filter, onChange, ro
                 className="fm-list flex w-48 shrink-0 flex-col gap-px overflow-y-auto border-r border-line-soft p-2"
               >
                 <p className="fm-sheet-title px-2 pt-1 pb-2 text-title font-semibold text-ink">Filters</p>
-                {SECTIONS.map((s) => {
+                {sections.map((s) => {
                   const summary = sectionSummary(s.id, filter);
                   const selected = s.id === section;
                   return (
@@ -579,6 +587,9 @@ function SectionBody({
           </CheckRow>
           <CheckRow checked={filter.showDismissed} onChange={(v) => set({ showDismissed: v })} count={counts.dismissed}>
             <Labelled detail="Listings you dismissed">Show dismissed</Labelled>
+          </CheckRow>
+          <CheckRow checked={filter.showClosed} onChange={(v) => set({ showClosed: v })} count={counts.closed}>
+            <Labelled detail="Postings that have come down; takes a moment to load">Show closed</Labelled>
           </CheckRow>
           <p className="mt-3 mb-1 px-1.5 text-footnote font-medium tracking-wide text-faint uppercase">
             Shown by default

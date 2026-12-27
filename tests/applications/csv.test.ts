@@ -11,6 +11,7 @@ import type { TrackerApplication } from "@/lib/applications/tracker";
 function app(overrides: Partial<TrackerApplication> = {}): TrackerApplication {
   return {
     id: "a1",
+    track: "INTERNSHIP",
     listingId: "l1",
     company: "Robinhood",
     role: "Software Engineer Intern - Backend",
@@ -94,11 +95,12 @@ describe("applicationsToCsv", () => {
 });
 
 describe("export → import round trip", () => {
-  it("restores company, role, location, status, date, req id, URL and notes", () => {
+  it("restores company, role, location, status, date, track, req id, URL and notes", () => {
     const original = [
       app({ status: "INTERVIEW", notes: "Onsite on the 30th" }),
       app({
         id: "a2",
+        track: "FULL_TIME",
         listingId: null,
         company: "Some Startup, Inc.",
         role: "Platform Engineer Intern",
@@ -119,6 +121,7 @@ describe("export → import round trip", () => {
       role: "Software Engineer Intern - Backend",
       location: "Menlo Park, CA",
       status: "INTERVIEW",
+      track: "INTERNSHIP",
       requisitionId: "700001",
       url: "https://boards.greenhouse.io/robinhood/jobs/700001",
       notes: "Onsite on the 30th",
@@ -127,6 +130,7 @@ describe("export → import round trip", () => {
     expect(rows[1]).toMatchObject({
       company: "Some Startup, Inc.",
       status: "REJECTED",
+      track: "FULL_TIME",
     });
     expect(rows[1].appliedAt?.slice(0, 10)).toBe("2026-08-01");
   });

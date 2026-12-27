@@ -10,6 +10,7 @@ import {
 function listing(overrides: Partial<MatchableListing> = {}): MatchableListing {
   return {
     id: "l1",
+    track: "INTERNSHIP",
     company: "Robinhood",
     title: "Software Engineer Intern - Backend",
     locations: ["Menlo Park, CA"],
@@ -207,5 +208,58 @@ describe("matchRows", () => {
     const diff = match("Datadog, Backend Engineer Intern, Dublin Ireland");
     expect(diff.best?.listing.id).toBe("l3");
     expect(diff.best!.confidence).toBeLessThan(same.best!.confidence);
+  });
+});
+
+describe("tracks", () => {
+  const catalog = [
+    listing({ id: "intern", company: "Google", title: "Software Engineer", requisitionId: "1", url: "https://google.com/jobs/1" }),
+    listing({ id: "full", track: "FULL_TIME", company: "Google", title: "Software Engineer", requisitionId: "2", url: "https://google.com/jobs/2" }),
+  ];
+
+  it("matches a row only to listings on its own side", () => {
+    const [row] = parseImportText("Google, Software Engineer").rows;
+    const best = (track: "INTERNSHIP" | "FULL_TIME") => matchRows([{ ...row, track }], catalog)[0];
+    expect(best("INTERNSHIP").best?.listing.id).toBe("intern");
+    expect(best("FULL_TIME").best?.listing.id).toBe("full");
+    // Not two near-identical candidates to choose between.
+    expect(best("FULL_TIME").alternatives).toEqual([]);
+    expect(best("FULL_TIME").companyContext?.roleCount).toBe(1);
+  });
+
+  it("lets the posting's own link win over a similar role on the row's side", () => {
+    const google = [
+      listing({ id: "intern", company: "Google", title: "Software Engineer Intern", requisitionId: "1", url: "https://google.com/jobs/1" }),
+      catalog[1],
+    ];
+    const [row] = parseImportText("Company,Role,URL\nGoogle,Software Engineer,https://google.com/jobs/2").rows;
+    const match = matchRows([{ ...row, track: "INTERNSHIP" }], google)[0];
+    expect(match).toMatchObject({ verdict: "exact", best: { listing: { id: "full" } } });
+    expect(match.alternatives.map((a) => a.listing.id)).toEqual(["intern"]);
+  });
+
+  it("never guesses across sides, whatever link the row has", () => {
+    const acme = [listing({ id: "intern", company: "Acme", title: "Software Engineer Intern", requisitionId: null, url: "https://acme.com/jobs/1" })];
+    const [row] = parseImportText("Company,Role,URL,Track\nAcme,Software Engineer,https://acme.com/jobs/2,Full-time").rows;
+    expect(matchRows([row], acme)[0]).toMatchObject({ best: null, verdict: "none" });
+  });
+
+  it("takes a short requisition number as proof only within the company", () => {
+    const icims = [listing({ id: "other", company: "Globex", title: "Data Analyst Intern", requisitionId: "1631", url: "https://careers-globex.icims.com/jobs/1631/job" })];
+    const [row] = parseImportText("Company,Role,URL\nInitech,Software Intern,https://careers-initech.icims.com/jobs/1631/job").rows;
+    expect(matchRows([row], icims)[0].best).toBeNull();
+  });
+
+  it("still finds the other side's listing by its link, which can't be wrong", () => {
+    const [row] = parseImportText("Company,Role,URL\nInitech,Software Engineer,https://google.com/jobs/2").rows;
+    expect(matchRows([{ ...row, track: "INTERNSHIP" }], catalog)[0].best?.listing.id).toBe("full");
+  });
+
+  it("reads a Track column, and leaves anything it doesn't know unsaid", () => {
+    const track = (value: string) => parseImportText(`Company,Role,Track\nA,B,${value}`).rows[0].track;
+    expect(track("Internships")).toBe("INTERNSHIP");
+    expect(track("Full-time")).toBe("FULL_TIME");
+    expect(track("full time")).toBe("FULL_TIME");
+    expect(track("Hybrid")).toBeUndefined();
   });
 });

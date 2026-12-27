@@ -4,8 +4,9 @@ import { z } from "zod";
 import { refresh } from "next/cache";
 import { AppStatus } from "@/generated/prisma/enums";
 import { MAX_NOTES } from "./state";
-import { setApplicationNotes, setApplicationStatus } from "@/lib/applications/tracker";
+import { moveApplication, setApplicationNotes, setApplicationStatus } from "@/lib/applications/tracker";
 import { requireSession } from "@/lib/auth-guard";
+import { TRACKS } from "@/lib/tracks";
 import {
   aftermathOf,
   MAX_WEEKLY_GOAL,
@@ -81,6 +82,25 @@ export async function setTrackerNotesAction(payload: unknown): Promise<TrackerAc
   }
   // No refresh: notes don't feed the dashboard, and the client already holds
   // the saved text. Skipping it keeps an in-progress edit elsewhere untouched.
+  return { ok: true };
+}
+
+const moveSchema = z.object({ applicationId: idSchema, track: z.enum(TRACKS) });
+
+/** Moves a hand-typed application between internships and full-time. */
+export async function moveApplicationAction(payload: unknown): Promise<TrackerActionResult> {
+  // Every Server Action is a public POST endpoint. proxy.ts already blocks
+  // unauthenticated callers, but this does not rely on that: a matcher mistake
+  // must cost a redirect, not the catalog.
+  await requireSession();
+  const parsed = moveSchema.safeParse(payload);
+  if (!parsed.success) return invalid(parsed.error);
+  try {
+    await moveApplication(parsed.data.applicationId, parsed.data.track);
+  } catch (err) {
+    return failed("moving it", err);
+  }
+  refresh();
   return { ok: true };
 }
 

@@ -3,6 +3,8 @@ import { createDraftClient, DraftClientError, type DraftClient } from "@/lib/cla
 import { withDraftSlot } from "@/lib/claude/slots";
 import { getActiveResume } from "@/lib/resume/store";
 import { loadNetworkingSettings } from "@/lib/networking/followups";
+import { loadTrack } from "@/lib/track-setting";
+import type { Track } from "@/lib/tracks";
 import {
   buildDraftPrompt,
   connectNoteRetryFeedback,
@@ -80,15 +82,17 @@ async function generateDraftInner(input: GenerateDraftInput, client: DraftClient
   if (contact.doNotContact) throw new DraftRefusedError(`${contact.name} is marked do-not-contact.`);
 
   let listing: { title: string; company: string; postingText: string | null } | null = null;
+  let track: Track | null = null;
   if (input.listingId) {
     const l = await prisma.listing.findUnique({
       where: { id: input.listingId },
-      select: { title: true, postingText: true, companyId: true, company: { select: { name: true } } },
+      select: { track: true, title: true, postingText: true, companyId: true, company: { select: { name: true } } },
     });
     if (!l || l.companyId !== contact.companyId) {
       throw new DraftRefusedError("that listing isn't at this contact's company");
     }
     listing = { title: l.title, company: l.company.name, postingText: l.postingText };
+    track = l.track;
   }
 
   const thread = await prisma.outreachMessage.findMany({
@@ -108,6 +112,7 @@ async function generateDraftInner(input: GenerateDraftInput, client: DraftClient
 
   const base = {
     type: input.type,
+    track: track ?? (await loadTrack()),
     contact: {
       name: contact.name,
       title: contact.title,

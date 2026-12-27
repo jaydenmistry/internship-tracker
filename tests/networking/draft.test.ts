@@ -44,6 +44,7 @@ describe("selectVoiceExamples", () => {
 
 const inputs = (over: Partial<DraftInputs> = {}): DraftInputs => ({
   type: "COLD",
+  track: "INTERNSHIP",
   contact: {
     name: "Sam Lee",
     title: "Senior SWE",
@@ -72,6 +73,13 @@ describe("buildDraftPrompt", () => {
     expect(prompt).toContain("How we met: UGA career fair");
     expect(prompt).toContain("My notes on them:\nWorks on payments infra");
     expect(prompt.trim().endsWith("Write the cold email / opener to Sam Lee now.")).toBe(true);
+  });
+
+  it("names the kind of role the message is about", () => {
+    expect(buildDraftPrompt(inputs()).system).toContain("Summer 2027 software engineering internships");
+    const full = buildDraftPrompt(inputs({ track: "FULL_TIME" })).system;
+    expect(full).toContain("full-time software engineering roles for new graduates");
+    expect(full).not.toContain("internship");
   });
 
   it("asks for no subject on a LinkedIn note, stating the 300-char limit", () => {

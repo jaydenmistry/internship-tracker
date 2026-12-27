@@ -68,6 +68,7 @@ describe.skipIf(!hasDb)("scoring orchestration (integration)", () => {
       ruleScore?: number;
       scoringConfigHash?: string;
       disqualified?: boolean;
+      track?: "INTERNSHIP" | "FULL_TIME";
     } = {},
   ) {
     const name = opts.company ?? "Acme Corp";
@@ -92,6 +93,7 @@ describe.skipIf(!hasDb)("scoring orchestration (integration)", () => {
     return prisma.listing.create({
       data: {
         companyId: company.id,
+        track: opts.track ?? "INTERNSHIP",
         title,
         normalizedTitle: title.toLowerCase(),
         dedupKey: `${normalizedName}|${title.toLowerCase()}|${Math.random()}`,
@@ -506,6 +508,75 @@ describe.skipIf(!hasDb)("scoring orchestration (integration)", () => {
     };
     await rescoreListings({ llmClient: { complete }, log: quiet });
     expect(during).toBe(7);
+  });
+
+  describe("two tracks", () => {
+    const strong = { postingText: "Build Go services on Kubernetes and AWS.", sweTier: 1 } as const;
+
+    it("scores each listing by its own track's rules", async () => {
+      await makeListing({ title: "Software Engineer, New Grad", company: "A" });
+      await makeListing({ title: "Software Engineer, New Grad", company: "B", track: "FULL_TIME" });
+      const text = "5+ years of professional experience. $120,000 a year.";
+      await makeListing({ title: "Software Engineer", company: "C", track: "FULL_TIME", postingText: text });
+      await rescoreListings({ log: quiet, skipLlm: true });
+      const rows = await prisma.listing.findMany({ include: { company: true }, orderBy: { company: { name: "asc" } } });
+      expect(rows.map((r) => r.disqualifyReasons)).toEqual([
+        ["new-grad role"],
+        [],
+        ["asks for 5+ years of experience"],
+      ]);
+      expect(rows[2].minYears).toBe(5);
+      expect(rows[2].payHourly).toBeCloseTo(120_000 / 2080);
+    });
+
+    it("asks Claude each track's own question, and takes them in turn", async () => {
+      for (const i of [1, 2, 3]) {
+        await makeListing({ ...strong, company: `Full ${i}`, title: "Software Engineer, New Grad", track: "FULL_TIME" });
+      }
+      await makeListing({ ...strong, company: "Intern Co" });
+      const systems: string[] = [];
+      const client: LlmClient = {
+        complete: async (req) => {
+          systems.push(req.system.includes("internship search") ? "internship" : "full-time");
+          return JSON.stringify({ adjustment: 5, rationale: "Fits." });
+        },
+      };
+      const summary = await rescoreListings({ log: quiet, llmClient: client, maxLlmCalls: 2 });
+      expect(summary.llmCalls).toBe(2);
+      // Three full-time roles waiting don't push the one internship out of the cap.
+      expect(systems).toEqual(["internship", "full-time"]);
+
+      await rescoreListings({ log: quiet, llmClient: client });
+      const keys = await prisma.llmAssessment.groupBy({ by: ["promptKey"], _count: true });
+      expect(keys.map((k) => k._count).sort()).toEqual([1, 3]);
+    });
+
+    it("limits how many it considers per track, so one can't push the other's saved scores out", async () => {
+      vi.stubEnv("LLM_MAX_CANDIDATES_PER_RUN", "1");
+      try {
+        const scoringConfigHash = (await rescoreListings({ skipLlm: true, log: quiet })).configHash;
+        const { llmMin } = loadScoringConfig().configs.INTERNSHIP.thresholds;
+        const internship = await makeListing({ company: "Intern Co", ruleScore: llmMin + 1, scoringConfigHash });
+        await makeListing({ company: "Full Co", track: "FULL_TIME", ruleScore: 90, scoringConfigHash });
+        const { client, create } = mockClient(5);
+        await rescoreListings({ llmClient: client, log: quiet });
+        expect(create).toHaveBeenCalledTimes(2);
+        expect((await prisma.listing.findUniqueOrThrow({ where: { id: internship.id } })).llmAdjustment).toBe(5);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
+
+    it("re-reads both tracks on one request, and lets it go once both are done", async () => {
+      await makeListing({ ...strong, company: "Intern Co" });
+      await makeListing({ ...strong, company: "Full Co", title: "Software Engineer, New Grad", track: "FULL_TIME" });
+      await rescoreListings({ log: quiet, llmClient: mockClient(5).client });
+      await prisma.llmAssessment.updateMany({ data: { promptKey: "an earlier prompt" } });
+      await requestReread();
+      const again = await rescoreListings({ log: quiet, llmClient: mockClient(-3).client });
+      expect(again).toMatchObject({ llmReread: 2, llmStale: 0 });
+      expect(await prisma.setting.count()).toBe(0);
+    });
   });
 
   describe("rating companies", () => {

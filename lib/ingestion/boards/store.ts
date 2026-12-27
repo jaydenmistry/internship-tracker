@@ -29,7 +29,8 @@ export interface BoardCheck {
   key: string;
   status: string;
   total?: number;
-  kept?: number;
+  internships?: number;
+  newGrad?: number;
 }
 
 /** A board that answered "no such board" is gone, not down: its postings may close. */
@@ -120,7 +121,12 @@ export async function recordBoardChecks(
         lastCheckedAt: now,
         lastStatus: check.status,
         ...(ok
-          ? { lastJobCount: check.total ?? 0, lastInternCount: check.kept ?? 0, consecutiveFailures: 0 }
+          ? {
+              lastJobCount: check.total ?? 0,
+              lastInternCount: check.internships ?? 0,
+              lastNewGradCount: check.newGrad ?? 0,
+              consecutiveFailures: 0,
+            }
           : countFailures
             ? { consecutiveFailures: { increment: 1 } }
             : {}),
@@ -149,6 +155,7 @@ export interface BoardRow {
   lastStatus: string | null;
   lastJobCount: number | null;
   lastInternCount: number | null;
+  lastNewGradCount: number | null;
   /** Listings this board's feed has found, open or not. */
   listingsFound: number;
 }
@@ -184,6 +191,7 @@ export async function listBoards(): Promise<BoardRow[]> {
             lastStatus: r.lastStatus,
             lastJobCount: r.lastJobCount,
             lastInternCount: r.lastInternCount,
+            lastNewGradCount: r.lastNewGradCount,
             listingsFound: found.get(r.key) ?? 0,
           },
         ]
@@ -205,9 +213,8 @@ export async function addBoard(url: string, companyName: string | undefined): Pr
     };
   }
   const key = boardKey(ref);
-  // A company the catalog already links to this board keeps its spelling:
-  // requisition-id merges only look within one company, so "Scaleai" next to
-  // Simplify's "Scale AI" would list every shared role twice.
+  // A company the catalog already links to this board keeps its spelling, or
+  // "Scaleai" would turn up next to Simplify's "Scale AI".
   const name = (await companyLinkedTo(ref)) ?? (companyName || nameFromSlug(ref.slug));
   const existing = await prisma.jobBoard.findUnique({ where: { key }, select: { id: true } });
   // Upsert: the worker's discovery may create the same row at the same moment.

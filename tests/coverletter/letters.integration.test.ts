@@ -238,7 +238,7 @@ describe.skipIf(!hasDb)("cover letters (integration)", () => {
       const { commitImport } = await import("@/lib/applications/commit");
       await commitImport([
         {
-          row: { lineNumber: 2, company: "Stripe", role: "Backend Intern", status: "NOT_APPLIED", raw: "" },
+          row: { lineNumber: 2, company: "Stripe", role: "Backend Intern", status: "NOT_APPLIED" },
           listingId: l.id,
           status: "NOT_APPLIED",
         },

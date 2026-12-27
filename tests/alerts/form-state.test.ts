@@ -36,6 +36,15 @@ describe("settings form", () => {
     if (!tooHigh.ok) expect(tooHigh.message).toContain("between 0 and 100");
   });
 
+  it("doesn't stop on a full-time box that isn't on screen", () => {
+    const form = { ...toForm(DEFAULT_ALERT_SETTINGS), fullTimeDigestMinScore: "" };
+    const hidden = fromForm({ ...form, fullTimeEnabled: false });
+    if (!hidden.ok) throw new Error(hidden.message);
+    expect(hidden.value.fullTimeDigestMinScore).toBe(DEFAULT_ALERT_SETTINGS.fullTimeDigestMinScore);
+    const shown = fromForm({ ...form, fullTimeEnabled: true });
+    expect(shown).toEqual({ ok: false, message: "Full-time digest minimum must be a whole number." });
+  });
+
   it("keeps the toggles as booleans", () => {
     const result = fromForm({ ...toForm(DEFAULT_ALERT_SETTINGS), discordEnabled: false });
     if (!result.ok) throw new Error(result.message);

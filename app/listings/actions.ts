@@ -18,6 +18,7 @@ import {
 import { requireSession } from "@/lib/auth-guard";
 import { refreshStatus, startRefresh, type RefreshStatus } from "@/lib/worker-client";
 import { aftermathOf, type StatusAftermath } from "@/lib/applications/progress";
+import { TRACKS } from "@/lib/tracks";
 import {
   deleteView,
   saveView,
@@ -37,7 +38,7 @@ import {
  * the row, not an exception that blanks the view.
  *
  * These intentionally do NOT revalidate the page. The table's payload is the
- * whole ~2,900-row catalog; re-fetching it after every `a`/`s`/`d` keystroke
+ * whole open catalog; re-fetching it after every `a`/`s`/`d` keystroke
  * would be far slower than the optimistic patch the client already holds, and
  * `/` is dynamic, so the next navigation reads fresh rows anyway.
  */
@@ -284,16 +285,18 @@ export async function assessListingAction(
 // ---------------------------------------------------------------------------
 
 const viewIdSchema = z.string().min(1).max(100);
+const trackSchema = z.enum(TRACKS);
 
 const saveViewSchema = z.object({
+  track: trackSchema,
   name: z.string().trim().min(1, "give the view a name").max(VIEW_NAME_MAX),
   query: z.string().max(VIEW_QUERY_MAX),
   isDefault: z.boolean(),
 });
 
-const deleteViewSchema = z.object({ id: viewIdSchema });
+const deleteViewSchema = z.object({ track: trackSchema, id: viewIdSchema });
 
-const defaultViewSchema = z.object({ id: viewIdSchema.nullable() });
+const defaultViewSchema = z.object({ track: trackSchema, id: viewIdSchema.nullable() });
 
 type ViewsResult = ActionResult<{ views: SavedView[] }>;
 
@@ -317,7 +320,7 @@ export async function deleteViewAction(payload: unknown): Promise<ViewsResult> {
   const parsed = deleteViewSchema.safeParse(payload);
   if (!parsed.success) return invalid(parsed.error);
   try {
-    return { ok: true, views: await deleteView(parsed.data.id) };
+    return { ok: true, views: await deleteView(parsed.data.track, parsed.data.id) };
   } catch (err) {
     return failed("Deleting the view", err);
   }
@@ -328,7 +331,7 @@ export async function setDefaultViewAction(payload: unknown): Promise<ViewsResul
   const parsed = defaultViewSchema.safeParse(payload);
   if (!parsed.success) return invalid(parsed.error);
   try {
-    return { ok: true, views: await setDefaultView(parsed.data.id) };
+    return { ok: true, views: await setDefaultView(parsed.data.track, parsed.data.id) };
   } catch (err) {
     return failed("Changing the default view", err);
   }

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { ContactKind, OutreachChannel, OutreachDirection, OutreachType } from "@/generated/prisma/enums";
+import type { Track } from "@/lib/tracks";
 
 /**
  * Draft prompts and draft parsing. Pure: no database, no network, no clock.
@@ -130,8 +131,16 @@ export interface ThreadMessage {
   sentAt: Date;
 }
 
+/** What the student is looking for, so the message asks about the right kind of role. */
+const APPLYING_TO: Record<Track, string> = {
+  INTERNSHIP: "Summer 2027 software engineering internships",
+  FULL_TIME: "full-time software engineering roles for new graduates, starting in 2027",
+};
+
 export interface DraftInputs {
   type: DraftType;
+  /** The role's track when the message is about one, else the side of the app that's showing. */
+  track: Track;
   contact: {
     name: string;
     title: string | null;
@@ -186,7 +195,7 @@ const DATA_RULE =
 export function buildDraftPrompt(inp: DraftInputs): { system: string; prompt: string } {
   const r = RULES[inp.type];
   const system = [
-    "You draft short professional networking messages for a university computer science student applying to Summer 2027 software engineering internships.",
+    `You draft short professional networking messages for a university computer science student applying to ${APPLYING_TO[inp.track]}.`,
     "You write ONE message, as the student, in first person, in the student's own voice. The student edits and sends it themselves.",
     DATA_RULE,
     "Never invent facts about the student, the contact or the company: use only what the blocks say. If a detail is missing, write around it rather than making one up.",

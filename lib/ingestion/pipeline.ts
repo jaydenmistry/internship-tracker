@@ -10,17 +10,20 @@ import type {
 import {
   buildDedupKey,
   canonicalizeUrl,
-  deriveCountries,
   extractRequisitionId,
   isJobrightUrl,
   locationBucket,
   normalizeCompany,
   normalizeTitle,
+  withoutZeroBytes,
 } from "@/lib/ingestion/normalize";
+import { boardFromUrl, boardKey } from "@/lib/ingestion/boards/feeds";
+import { deriveCountries } from "@/lib/ingestion/countries";
 import { decideMerge, type MergeCandidate } from "@/lib/ingestion/dedupe";
 import { fetchDetail, type DetailContext, type DetailResult } from "@/lib/ingestion/detail";
+import { siteOf } from "@/lib/ingestion/detail/net";
 import { isWantedTerm } from "@/lib/ingestion/terms";
-import type { Listing } from "@/generated/prisma/client";
+import type { IngestRun, Listing } from "@/generated/prisma/client";
 
 const DEFAULT_USER_AGENT = () =>
   `internship-tracker/0.1 (self-hosted personal tracker; contact: ${
@@ -47,6 +50,7 @@ export interface PipelineOptions {
 /** Narrow field set handed to the detail-stage selector (perf: no postingText). */
 const DETAIL_CANDIDATE_SELECT = {
   id: true,
+  track: true,
   url: true,
   terms: true,
   category: true,
@@ -140,6 +144,7 @@ export function buildListingCreateData(
 ) {
   return {
     companyId,
+    track: item.track,
     title: item.title,
     normalizedTitle: normalizeTitle(item.title),
     dedupKey: buildDedupKey(item.company, item.title, item.locations, item.remote),
@@ -168,7 +173,6 @@ export function buildListingCreateData(
   };
 }
 
-/** Ingest one normalized listing: update its per-source row, or dedup + create. */
 /**
  * A listing first found through intern-list links to jobright's page, which
  * only shows the employer's link to signed-in users. When another source
@@ -189,6 +193,34 @@ function adoptEmployerLink(
   };
 }
 
+/** What the dedup and merge steps read of a listing already in the catalog. */
+const MERGE_TARGET_SELECT = {
+  id: true,
+  track: true,
+  url: true,
+  requisitionId: true,
+  dedupKey: true,
+  normalizedTitle: true,
+  locations: true,
+  remote: true,
+  postingText: true,
+  // Read by the merge path to tell a reopening from a routine re-merge.
+  likelyClosed: true,
+  sources: { select: { source: true, url: true } },
+} as const;
+
+/** The listing for this very posting on Greenhouse, Lever or Ashby, whichever company it was filed under. */
+async function findOnBoard(url: string, requisitionId: string) {
+  const board = boardFromUrl(url);
+  if (!board) return undefined;
+  const sameId = await prisma.listing.findMany({ where: { requisitionId }, select: MERGE_TARGET_SELECT });
+  return sameId.find((l) => {
+    const other = boardFromUrl(l.url);
+    return other !== null && boardKey(other) === boardKey(board);
+  });
+}
+
+/** Ingest one normalized listing: update its per-source row, or dedup + create. */
 async function ingestListing(
   item: NormalizedListing,
   now: Date,
@@ -213,12 +245,25 @@ async function ingestListing(
     // next scoring pass picks the row up — see "score self-invalidation".
     const current = await prisma.listing.findUnique({
       where: { id: existingSource.listingId },
-      select: { postingText: true, likelyClosed: true, deadline: true, url: true, requisitionId: true },
+      select: {
+        postingText: true,
+        likelyClosed: true,
+        deadline: true,
+        url: true,
+        requisitionId: true,
+        locations: true,
+        countries: true,
+        remote: true,
+      },
     });
     const reopened = item.active && current?.likelyClosed === true;
     const deadlineChanged =
       item.deadline !== undefined &&
       item.deadline.getTime() !== (current?.deadline?.getTime() ?? NaN);
+    // Derived from the listing's own locations, so listings created before a
+    // place was recognised catch up the next time they're seen.
+    const countries = current ? deriveCountries(current.locations, current.remote) : [];
+    const countriesChanged = current !== null && countries.join() !== current.countries.join();
 
     await prisma.$transaction([
       prisma.listingSource.update({
@@ -233,7 +278,8 @@ async function ingestListing(
           ...(item.salary ? { salary: item.salary } : {}),
           ...(item.deadline ? { deadline: item.deadline } : {}),
           ...(item.sponsorship ? { sponsorship: item.sponsorship } : {}),
-          ...(reopened || deadlineChanged ? { scoringConfigHash: null } : {}),
+          ...(countriesChanged ? { countries } : {}),
+          ...(reopened || deadlineChanged || countriesChanged ? { scoringConfigHash: null } : {}),
           ...adoptEmployerLink(current, item),
         },
       }),
@@ -258,43 +304,37 @@ async function ingestListing(
   // the same location bucket before creating a canonical row.
   const companyListings = await prisma.listing.findMany({
     where: { companyId: company.id },
-    select: {
-      id: true,
-      url: true,
-      requisitionId: true,
-      dedupKey: true,
-      normalizedTitle: true,
-      locations: true,
-      remote: true,
-      firstSeen: true,
-      postingText: true,
-      // Read by the merge path to tell a reopening from a routine re-merge.
-      likelyClosed: true,
-    },
+    select: MERGE_TARGET_SELECT,
   });
+  // An internship and a full-time role are never one posting, however alike
+  // their titles. Only a shared requisition id (below) says otherwise.
   const candidates: MergeCandidate[] = companyListings
-    .filter((l) => locationBucket(l.locations, l.remote) === bucket)
+    .filter((l) => l.track === item.track && locationBucket(l.locations, l.remote) === bucket)
     .map((l) => ({
       id: l.id,
       url: canonicalizeUrl(l.url),
       requisitionId: l.requisitionId,
       dedupKey: l.dedupKey,
       normalizedTitle: l.normalizedTitle,
+      links: l.sources,
     }));
 
   // A requisition id proves identity even across location buckets (sources
-  // spell locations differently), so check it company-wide first.
+  // spell locations differently), so check it company-wide first. On a job
+  // board it's unique across companies too, and sources spell those
+  // differently as well: "Netic" and "Cybernetic Labs" are one board.
   const reqMatch = requisitionId
-    ? companyListings.find((l) => l.requisitionId === requisitionId)
+    ? (companyListings.find((l) => l.requisitionId === requisitionId) ??
+      (await findOnBoard(item.url, requisitionId)))
     : undefined;
 
   const decision = reqMatch
     ? ({
         action: "merge",
         targetId: reqMatch.id,
-        reason: `req id match (company-wide): ${requisitionId}`,
+        reason: `req id match (${companyListings.includes(reqMatch) ? "company-wide" : "same job board"}): ${requisitionId}`,
       } as const)
-    : decideMerge({ url: canonicalUrl, requisitionId, dedupKey, normalizedTitle }, candidates);
+    : decideMerge({ source: item.source, url: canonicalUrl, requisitionId, dedupKey, normalizedTitle }, candidates);
 
   const sourceRow = {
     source: item.source,
@@ -307,7 +347,7 @@ async function ingestListing(
   };
 
   if (decision.action === "merge") {
-    const target = companyListings.find((l) => l.id === decision.targetId);
+    const target = reqMatch ?? companyListings.find((l) => l.id === decision.targetId);
     const mergedFromEntry = {
       source: item.source,
       sourceUid: item.sourceUid,
@@ -358,6 +398,30 @@ async function ingestListing(
   return "new";
 }
 
+/** How far apart the payloads we keep for one source are. */
+const RAW_EVERY_HOURS = 6;
+
+/**
+ * Hourly runs download nearly the same file, and a month of every copy was most
+ * of the database and of each backup. A run gives its copy up when one that
+ * ended the same way kept its own in the last few hours. The first run to go
+ * wrong has none to defer to, so its evidence stays.
+ */
+async function dropRepeatPayload(run: IngestRun, ended: { ok: boolean; error: string | null }): Promise<void> {
+  const kept = await prisma.ingestRun.findFirst({
+    where: {
+      source: run.source,
+      ok: ended.ok,
+      error: ended.error === null ? null : { not: null },
+      rawGz: { not: null },
+      startedAt: { gt: new Date(run.startedAt.getTime() - RAW_EVERY_HOURS * 60 * 60 * 1000) },
+      NOT: { id: run.id },
+    },
+    select: { id: true },
+  });
+  if (kept) await prisma.ingestRun.update({ where: { id: run.id }, data: { rawGz: null } });
+}
+
 async function runAdapter(
   adapter: SourceAdapter,
   now: Date,
@@ -377,13 +441,13 @@ async function runAdapter(
   };
 
   // Persist a raw payload the moment the adapter has it — BEFORE parsing — so
-  // a parser crash still leaves the payload for debugging. Identical
-  // consecutive payloads store only the hash. Last call wins (fallback paths).
+  // a parser crash still leaves the payload for debugging. One identical to the
+  // last we kept stores only its hash. Last call wins (fallback paths).
   let rawPersisted = false;
   const persistRaw = async (payload: string) => {
     const rawSha = sha256(payload);
     const prev = await prisma.ingestRun.findFirst({
-      where: { source: adapter.id, ok: true, NOT: { id: run.id } },
+      where: { source: adapter.id, ok: true, rawGz: { not: null }, NOT: { id: run.id } },
       orderBy: { startedAt: "desc" },
       select: { rawSha256: true },
     });
@@ -410,10 +474,22 @@ async function runAdapter(
     // Adapters that never called ctx.saveRaw still get their payload stored.
     if (!rawPersisted) await persistRaw(result.rawPayload);
 
-    summary.itemsSeen = result.listings.length;
-    for (const item of result.listings) {
+    // Lists keep their closed postings, going back months. One we never saw
+    // open is no use to anyone, and one we already know is closed has nothing
+    // new to say.
+    const known = new Map(
+      (
+        await prisma.listingSource.findMany({
+          where: { source: adapter.id },
+          select: { sourceUid: true, active: true },
+        })
+      ).map((r) => [r.sourceUid, r.active]),
+    );
+    const items = result.listings.filter((item) => item.active || known.get(item.sourceUid) === true);
+    summary.itemsSeen = items.length;
+    for (const item of items) {
       try {
-        const outcome = await ingestListing(item, now, log);
+        const outcome = await ingestListing(withoutZeroBytes(item), now, log);
         if (outcome === "new") summary.itemsNew += 1;
         else summary.itemsUpdated += 1;
       } catch (err) {
@@ -435,6 +511,7 @@ async function runAdapter(
       }
     }
     summary.ok = true;
+    const error = summary.itemsFailed > 0 ? `${summary.itemsFailed} of ${summary.itemsSeen} items failed to ingest` : null;
     await prisma.ingestRun.update({
       where: { id: run.id },
       data: {
@@ -443,12 +520,10 @@ async function runAdapter(
         itemsSeen: summary.itemsSeen,
         itemsNew: summary.itemsNew,
         itemsUpdated: summary.itemsUpdated,
-        error:
-          summary.itemsFailed > 0
-            ? `${summary.itemsFailed} of ${summary.itemsSeen} items failed to ingest`
-            : null,
+        error,
       },
     });
+    await dropRepeatPayload(run, { ok: true, error });
   } catch (err) {
     summary.error = err instanceof Error ? err.message : String(err);
     log(`[${adapter.id}] run FAILED: ${summary.error}`);
@@ -456,21 +531,25 @@ async function runAdapter(
       where: { id: run.id },
       data: { finishedAt: new Date(), ok: false, error: summary.error },
     });
+    await dropRepeatPayload(run, { ok: false, error: summary.error });
   }
   return summary;
 }
 
 /**
  * Listings whose every source row is inactive or unseen this run → likelyClosed.
+ * Rows from an `unsure` source (it failed, or some of its items did) count as
+ * seen: an outage must not close that source's catalog, and must not keep the
+ * other sources' closed listings open either.
  * Clearing scoringConfigHash is what makes the "posting closed" disqualifier
  * actually fire: without it a listing that closes after being scored would keep
  * its score and stay visible forever.
  */
-async function markLikelyClosed(runStart: Date): Promise<number> {
+async function markLikelyClosed(runStart: Date, unsure: string[]): Promise<number> {
   const result = await prisma.listing.updateMany({
     where: {
       likelyClosed: false,
-      sources: { none: { active: true, lastSeen: { gte: runStart } } },
+      sources: { none: { active: true, OR: [{ lastSeen: { gte: runStart } }, { source: { in: unsure } }] } },
     },
     data: { likelyClosed: true, scoringConfigHash: null },
   });
@@ -489,6 +568,8 @@ export interface DetailStageOptions {
    */
   minGateScore?: number;
   log?: (m: string) => void;
+  /** Injected for tests; the per-site rate limit awaits it. */
+  sleep?: (ms: number) => Promise<void>;
 }
 
 /**
@@ -504,6 +585,7 @@ export function runDetailFetch(
     opts.selector ?? defaultDetailSelector,
     opts.log ?? ((m: string) => console.log(m)),
     opts.minGateScore,
+    opts.sleep,
   );
 }
 
@@ -529,39 +611,44 @@ function envNumber(name: string, fallback: number): number {
   return Number.isFinite(n) && n >= 0 ? n : fallback;
 }
 
-function hostOf(url: string): string {
+function siteOfUrl(url: string): string {
   try {
-    return new URL(url).hostname.toLowerCase();
+    return siteOf(new URL(url).hostname);
   } catch {
     return "";
   }
 }
 
+/** Refusals in a row (HTTP 429) before a site's remaining postings wait for the next run. */
+const MAX_REFUSALS = 3;
+
 /**
- * Run `work` over `items` with one queue per host and up to `concurrency`
- * hosts in flight. Requests to one host stay strictly sequential (on top of
- * net.ts's per-host spacing), so going wider only ever means more *sites* at
- * once, never more pressure on any one of them.
+ * Run `work` over `items` with one queue per site and up to `concurrency`
+ * sites in flight. Requests to one site stay strictly sequential (on top of
+ * net.ts's spacing), so going wider only ever means more *sites* at once, never
+ * more pressure on any one of them. A site that keeps refusing is left alone
+ * for the rest of the run; returns how many items that skipped.
  */
-async function forEachByHost<T extends { url: string }>(
+async function forEachBySite<T extends { url: string }>(
   items: readonly T[],
   concurrency: number,
-  work: (item: T) => Promise<void>,
-): Promise<void> {
-  const queues = new Map<string, T[]>();
-  for (const item of items) {
-    const host = hostOf(item.url);
-    const queue = queues.get(host);
-    if (queue) queue.push(item);
-    else queues.set(host, [item]);
-  }
-  const pending = [...queues.values()];
+  work: (item: T) => Promise<"refused" | "done">,
+): Promise<number> {
+  const pending = [...Map.groupBy(items, (item) => siteOfUrl(item.url)).values()];
+  let skipped = 0;
   const lanes = Array.from({ length: Math.max(1, Math.min(concurrency, pending.length)) }, async () => {
     for (let queue = pending.shift(); queue; queue = pending.shift()) {
-      for (const item of queue) await work(item);
+      let refusals = 0;
+      for (const [i, item] of queue.entries()) {
+        refusals = (await work(item)) === "refused" ? refusals + 1 : 0;
+        if (refusals < MAX_REFUSALS) continue;
+        skipped += queue.length - i - 1;
+        break;
+      }
     }
   });
   await Promise.all(lanes);
+  return skipped;
 }
 
 type StoredListing = { id: string; url: string; postingText: string | null; requisitionId: string | null; deadline: Date | null };
@@ -572,7 +659,8 @@ type StoredListing = { id: string; url: string; postingText: string | null; requ
  * scoring pass pick the listing up. An unchanged deadline must not
  * invalidate, or every re-fetch would force a pointless rescore.
  */
-async function storeDetailResult(listing: StoredListing, result: DetailResult, now: Date): Promise<void> {
+async function storeDetailResult(listing: StoredListing, fetched: DetailResult, now: Date): Promise<void> {
+  const result = withoutZeroBytes(fetched);
   const richer =
     result.postingText &&
     (!listing.postingText || listing.postingText.length < result.postingText.length);
@@ -600,13 +688,18 @@ async function storeDetailResult(listing: StoredListing, result: DetailResult, n
   });
 }
 
-function detailContext(now: Date, fetchImpl: typeof globalThis.fetch, log: (m: string) => void): DetailContext {
+function detailContext(
+  now: Date,
+  fetchImpl: typeof globalThis.fetch,
+  log: (m: string) => void,
+  sleep: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+): DetailContext {
   return {
     fetch: fetchImpl,
     userAgent: DEFAULT_USER_AGENT(),
     now,
     log: (m) => log(`[detail] ${m}`),
-    sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    sleep,
     robotsCache: new Map(),
     urlCache: new Map(),
   };
@@ -639,6 +732,7 @@ async function runDetailStage(
   selector: (l: DetailCandidate) => boolean,
   log: (m: string) => void,
   minGateScore?: number,
+  sleep?: (ms: number) => Promise<void>,
 ): Promise<{ fetched: number; errors: number }> {
   const refetchDays = envNumber("DETAIL_REFETCH_DAYS", 14);
   const maxPerRun = envNumber("DETAIL_MAX_PER_RUN", 1500);
@@ -648,7 +742,8 @@ async function runDetailStage(
 
   // Narrow select: only what the selector needs (postingText alone can be
   // 20KB/row). Never-fetched listings first, then stalest refetches, so a
-  // sustained influx of new listings can't starve refreshes forever.
+  // sustained influx of new listings can't starve refreshes forever. Best
+  // scores lead within each: a site may only answer some of them this run.
   const candidates = await prisma.listing.findMany({
     where: {
       likelyClosed: false,
@@ -670,39 +765,59 @@ async function runDetailStage(
     select: DETAIL_CANDIDATE_SELECT,
     orderBy: [
       { detailFetchedAt: { sort: "asc", nulls: "first" } },
+      { gateScore: { sort: "desc", nulls: "first" } },
       { firstSeen: "desc" },
     ],
   });
 
-  const selectedIds = candidates.filter(selector).slice(0, maxPerRun).map((c) => c.id);
-  const selected = await prisma.listing.findMany({
+  // No site gets more than half a run. All of Workday is one site, and a long
+  // queue there that keeps being refused would otherwise fill every run and
+  // leave the others waiting for good.
+  const mostPerSite = Math.ceil(maxPerRun / 2);
+  const perSite = new Map<string, number>();
+  const selectedIds: string[] = [];
+  for (const candidate of candidates.filter(selector)) {
+    if (selectedIds.length >= maxPerRun) break;
+    const site = siteOfUrl(candidate.url);
+    const taken = perSite.get(site) ?? 0;
+    if (taken >= mostPerSite) continue;
+    perSite.set(site, taken + 1);
+    selectedIds.push(candidate.id);
+  }
+  const rows = await prisma.listing.findMany({
     where: { id: { in: selectedIds } },
     select: { id: true, url: true, postingText: true, requisitionId: true, deadline: true },
   });
-  const ctx = detailContext(now, fetchImpl, log);
+  // The second query returns them in no particular order.
+  const byId = new Map(rows.map((row) => [row.id, row]));
+  const selected = selectedIds.flatMap((id) => byId.get(id) ?? []);
+  const ctx = detailContext(now, fetchImpl, log, sleep);
   log(`[detail] fetching ${selected.length} posting(s), ${concurrency} site(s) at a time`);
 
   let fetched = 0;
   let errors = 0;
-  await forEachByHost(selected, concurrency, async (listing) => {
+  const skipped = await forEachBySite(selected, concurrency, async (listing) => {
     let result: DetailResult;
     try {
       result = await fetchDetail(listing.url, ctx);
     } catch (err) {
       errors += 1;
       log(`[detail] ${listing.id} threw: ${String(err)}`);
-      return;
+      return "done";
     }
+    const outcome = result.status === "http_429" ? "refused" : "done";
     try {
       await storeDetailResult(listing, result, now);
     } catch (err) {
       errors += 1;
       log(`[detail] ${listing.id} write failed: ${String(err)}`);
-      return;
+      return outcome;
     }
     fetched += 1;
     if (result.status !== "ok") errors += 1;
+    return outcome;
   });
+  if (skipped > 0) log(`[detail] left ${skipped} posting(s) for the next run: their sites are refusing requests`);
   return { fetched, errors };
 }
 
@@ -730,16 +845,11 @@ export async function runIngestion(opts: PipelineOptions = {}): Promise<RunSumma
     sources.push(await runAdapter(adapter, now, fetchImpl, log));
   }
 
-  // Only flag likely-closed when every adapter reported successfully AND no
-  // per-item failures occurred — a source outage or a systematic ingest bug
-  // must not mass-flag a source's catalog as closed.
-  let likelyClosed = 0;
-  if (
-    sources.length === registry.length &&
-    sources.every((s) => s.ok && s.itemsFailed === 0)
-  ) {
-    likelyClosed = await markLikelyClosed(now);
-  }
+  const sure = new Set(sources.filter((s) => s.ok && s.itemsFailed === 0).map((s) => s.source));
+  const likelyClosed = await markLikelyClosed(
+    now,
+    registry.map((a) => a.id).filter((id) => !sure.has(id)),
+  );
 
   let detail = { fetched: 0, errors: 0 };
   if (!opts.skipDetail) {

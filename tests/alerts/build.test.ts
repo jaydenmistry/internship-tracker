@@ -260,6 +260,60 @@ describe("parseAlertSettings", () => {
   });
 });
 
+describe("full-time roles", () => {
+  const o = { now: NOW, timeZone: TZ };
+  const full = (id: string, overrides: Partial<Parameters<typeof listing>[0]> = {}) =>
+    listing({ id, track: "FULL_TIME", title: "Software Engineer, New Grad", score: 90, ...overrides });
+  const on = settings({ fullTimeEnabled: true, fullTimeDigestMinScore: 75, fullTimeHighScoreMin: 88 });
+
+  it("aren't alerted on until they're turned on", () => {
+    expect(buildDailyDigest([full("f")], settings(), o)).toBeNull();
+    expect(buildHighScoreAlerts([full("f")], settings(), o)).toEqual([]);
+  });
+
+  it("follow their own minimums", () => {
+    expect(buildDailyDigest([full("low", { score: 74 })], on, o)).toBeNull();
+    expect(buildDailyDigest([full("ok", { score: 75 })], on, o)!.listingIds).toEqual(["ok"]);
+    const alerts = buildHighScoreAlerts([full("f", { score: 88 }), listing({ id: "i", score: 87 })], on, o);
+    // 87 is enough for an internship (85) and not for a full-time role (88).
+    expect(alerts.map((a) => a.listingId)).toEqual(["i", "f"]);
+    expect(alerts[0].subject).toBe("High match 87: Acme — Software Engineer Intern");
+    expect(alerts[1].subject).toBe("High match 88, full-time: Acme — Software Engineer, New Grad");
+  });
+
+  it("take turns with internships, so a backlog of them can't use up every run's alerts", () => {
+    const backlog = [99, 98, 97, 96].map((score) => full(`f${score}`, { score }));
+    const alerts = buildHighScoreAlerts([...backlog, listing({ id: "i86", score: 86 }), listing({ id: "i85", score: 85 })], on, o);
+    expect(alerts.map((a) => a.listingId)).toEqual(["i86", "f99", "i85", "f98", "f97", "f96"]);
+  });
+
+  it("get their own section of the digest, after internships", () => {
+    const d = buildDailyDigest([full("f"), listing({ id: "i", score: 80 })], on, o)!;
+    expect(d.listingIds).toEqual(["i", "f"]);
+    expect(d.subject).toBe(
+      "Daily digest: 1 new role scoring 70+ (last 24h) · 1 new full-time role scoring 75+ (last 24h)",
+    );
+    expect(d.text.indexOf("1 new role scoring 70+ (last 24h):")).toBeLessThan(d.text.indexOf("Software Engineer Intern"));
+    expect(d.discord).toContain("**1 new full-time role scoring 75+ (last 24h)**");
+  });
+
+  it("still reach Discord when there are more internships than fit", () => {
+    const many = Array.from({ length: 40 }, (_, i) => listing({ id: `i${i}`, score: 90, title: `Software Engineer Intern ${"x".repeat(60)}` }));
+    const d = buildDailyDigest([...many, full("f")], on, o)!;
+    expect(d.discord.length).toBeLessThanOrEqual(2000);
+    expect(d.discord).toContain("Software Engineer, New Grad");
+    expect(d.discord).toMatch(/…and \d+ more roles in the app\./);
+  });
+
+  it("close to their deadline are announced when you saved them, turned on or not", () => {
+    const soon = { deadline: daysFromNow(2) };
+    const ids = (s: ReturnType<typeof settings>) =>
+      buildClosingSoonAlerts([full("saved", { ...soon, saved: true }), full("scored", soon)], s, o).map((a) => a.listingId);
+    expect(ids(settings())).toEqual(["saved"]);
+    expect(ids(on).sort()).toEqual(["saved", "scored"]);
+  });
+});
+
 describe("digest follow-ups", () => {
   const fu = (over: Partial<AlertFollowUp> = {}): AlertFollowUp => ({
     contactId: "c1",

@@ -7,6 +7,7 @@ import {
 } from "@/lib/ingestion/normalize";
 import type { AppStatus } from "@/generated/prisma/enums";
 import { restoreFormulaPrefix } from "@/lib/applications/csv";
+import type { Track } from "@/lib/tracks";
 
 /**
  * Bulk import of applications the user already submitted.
@@ -27,10 +28,11 @@ export interface ImportRow {
   status?: AppStatus;
   /** ISO date from an "Applied" column. */
   appliedAt?: string;
+  /** From a "Track" column; without one, the side of the app doing the import. */
+  track?: Track;
   notes?: string;
   /** 1-based line number in the pasted text, for error reporting. */
   lineNumber: number;
-  raw: string;
 }
 
 export interface ParseResult {
@@ -41,6 +43,7 @@ export interface ParseResult {
 /** A listing the row might refer to. Kept minimal so callers can select narrowly. */
 export interface MatchableListing {
   id: string;
+  track: Track;
   company: string;
   title: string;
   locations: string[];
@@ -109,6 +112,7 @@ const HEADER_ALIASES: Record<string, keyof ImportRow> = {
   "date applied": "appliedAt",
   "applied date": "appliedAt",
   date: "appliedAt",
+  track: "track",
   notes: "notes",
   note: "notes",
   comments: "notes",
@@ -143,6 +147,13 @@ const STATUS_ALIASES: Record<string, AppStatus> = {
 export function parseStatus(raw: string): AppStatus | null {
   const key = raw.trim().toLowerCase().replace(/[_-]+/g, " ").replace(/\s+/g, " ");
   return STATUS_ALIASES[key] ?? null;
+}
+
+/** "Internships" or "Full-time", as the export writes them, or close to it. */
+function parseTrack(raw: string | undefined): Track | undefined {
+  if (!raw) return undefined;
+  if (/\bintern/i.test(raw)) return "INTERNSHIP";
+  return /\bfull[-\s]?time|\bnew[-\s]?grad/i.test(raw) ? "FULL_TIME" : undefined;
 }
 
 /** YYYY-MM-DD (what the export writes) or any unambiguous full date. */
@@ -381,9 +392,9 @@ export function parseImportText(text: string): ParseResult {
       url: row.url,
       status,
       appliedAt,
+      track: parseTrack(row.track),
       notes: row.notes,
       lineNumber,
-      raw: line,
     });
   }
 
@@ -473,9 +484,21 @@ function verdictFor(best: MatchCandidate | null, runnerUp: MatchCandidate | null
   return "none";
 }
 
+/** An id that is one posting whoever the employer is: Greenhouse's long numbers, Lever's and Ashby's UUIDs. */
+const UNIQUE_ID_RE = /^(?:\d{7,}|[0-9a-f]{8}-[0-9a-f-]{27})$/i;
+
+/** "robinhood markets" and "robinhood": enough for a requisition id to settle the rest. */
+function shareAWord(a: string, b: string): boolean {
+  const words = new Set(a.split(" ").filter((w) => w.length > 2));
+  return b.split(" ").some((w) => words.has(w));
+}
+
 /**
  * Matches each parsed row against the catalog. Returns the best candidate plus
  * alternatives so the user can correct a wrong guess without leaving the page.
+ * The posting's own link or requisition id finds it on either side of the app.
+ * Anything less is a guess, and a guess stays on the row's side: "Google,
+ * Software Engineer" means one job on each.
  */
 export function matchRows(
   rows: ImportRow[],
@@ -494,6 +517,8 @@ export function matchRows(
     else byCompany.set(key, [l]);
   }
   const companyKeys = [...byCompany.keys()];
+  const byLink = Map.groupBy(listings, (l) => canonicalizeUrl(l.url));
+  const byRequisition = Map.groupBy(listings, (l) => l.requisitionId);
 
   return rows.map((row) => {
     const rowCompany = normalizeCompany(row.company);
@@ -508,22 +533,30 @@ export function matchRows(
       }
     }
 
+    const onTrack = row.track ? pool.filter((l) => l.track === row.track) : pool;
+
     // Recorded whether or not a role matches, so the UI can tell the user
     // "we know this company, but none of its roles look like what you typed".
     const companyContext: CompanyContext | null =
-      pool.length > 0
+      onTrack.length > 0
         ? {
-            company: pool[0].company,
-            roleCount: pool.length,
-            sampleTitles: [...new Set(pool.map((l) => l.title))].slice(0, 3),
+            company: onTrack[0].company,
+            roleCount: onTrack.length,
+            sampleTitles: [...new Set(onTrack.map((l) => l.title))].slice(0, 3),
           }
         : null;
-    // A URL or requisition id can identify a listing under a different company
-    // spelling, so those rows fall back to the whole catalog.
-    const searchSpace =
-      pool.length > 0 || !(row.url || row.requisitionId) ? pool : listings;
+    // These find it under another spelling of the company too. A short
+    // requisition number only means something within its own company.
+    const requisitionId = row.requisitionId ?? (row.url ? extractRequisitionId(row.url) : null);
+    const sameId = requisitionId ? (byRequisition.get(requisitionId) ?? []) : [];
+    const identified = [
+      ...(row.url ? (byLink.get(canonicalizeUrl(row.url)) ?? []) : []),
+      ...sameId.filter(
+        (l) => UNIQUE_ID_RE.test(requisitionId ?? "") || pool.includes(l) || shareAWord(rowCompany, normalizeCompany(l.company)),
+      ),
+    ];
 
-    const scored = searchSpace
+    const scored = [...new Set([...onTrack, ...identified])]
       .map((l) => scoreCandidate(row, l))
       .filter((c): c is MatchCandidate => c !== null)
       .sort((a, b) => b.confidence - a.confidence);

@@ -29,6 +29,7 @@ import type { ReviewRow } from "@/app/import/types";
 const CATALOG: MatchableListing[] = [
   {
     id: "l-robinhood",
+    track: "INTERNSHIP",
     company: "Robinhood",
     title: "Software Engineer Intern - Backend",
     locations: ["Menlo Park, CA"],
@@ -39,6 +40,7 @@ const CATALOG: MatchableListing[] = [
   },
   {
     id: "l-datadog-a",
+    track: "INTERNSHIP",
     company: "Datadog",
     title: "Backend Engineer Intern",
     locations: ["New York, NY"],
@@ -49,6 +51,7 @@ const CATALOG: MatchableListing[] = [
   },
   {
     id: "l-datadog-b",
+    track: "INTERNSHIP",
     company: "Datadog",
     title: "Backend Engineering Intern",
     locations: ["New York, NY"],
@@ -86,7 +89,6 @@ function fakeRow(key: string, verdict: ReviewRow["verdict"], withMatch = true): 
       role: "SWE Intern",
       location: "Atlanta, GA",
       lineNumber: Number(key),
-      raw: `Acme, SWE Intern, Atlanta GA`,
     },
     verdict,
     best,
@@ -238,7 +240,13 @@ describe("buildCommitPayload", () => {
     expect(payload[0].listingId).toBe("listing-1");
     expect(payload[1].listingId).toBeNull();
     expect(payload[1].company).toBe("Acme");
-    expect(payload[1].raw).toBe("Acme, SWE Intern, Atlanta GA");
+  });
+
+  it("keeps what each row says about itself, so a re-imported export restores it", () => {
+    const own = { status: "REJECTED", appliedAt: "2026-08-01T00:00:00.000Z", track: "FULL_TIME", notes: "Onsite in May" } as const;
+    const row = fakeRow("1", "exact");
+    const [payload] = buildCommitPayload([{ ...row, row: { ...row.row, ...own } }], {});
+    expect(payload).toMatchObject(own);
   });
 
   it("omits a link decision with no listing id rather than writing a bad row", () => {
@@ -329,7 +337,6 @@ describe("untrusted text stays literal text", () => {
     // verbatim and React escapes it at render time.
     expect(payload.company).toBe("<script>alert(1)</script>");
     expect(payload.role).toBe("<b>Backend</b> Intern");
-    expect(payload.raw).toBe(nasty);
   });
 });
 

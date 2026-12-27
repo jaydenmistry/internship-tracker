@@ -1,6 +1,7 @@
 "use client";
 
 import { useRef, useState } from "react";
+import type { Track } from "@/lib/tracks";
 
 const EXAMPLE = `Company, Role, Location
 Robinhood, Software Engineer Intern - Backend, Menlo Park CA
@@ -9,6 +10,8 @@ Datadog, Backend Engineer Intern, New York NY
 Some Startup That Does Not Exist, Platform Engineer Intern, Atlanta GA`;
 
 interface Props {
+  /** Where rows go that don't say. */
+  track: Track;
   text: string;
   onTextChange: (text: string) => void;
   onAnalyze: () => void;
@@ -17,6 +20,7 @@ interface Props {
 }
 
 export default function PasteStep({
+  track,
   text,
   onTextChange,
   onAnalyze,
@@ -44,8 +48,9 @@ export default function PasteStep({
     <section className="mx-auto w-full max-w-3xl">
       <h1 className="text-headline leading-tight font-bold tracking-[-0.025em]">Import applications</h1>
       <p className="mt-1 max-w-prose text-dim">
-        Paste the roles you have already applied to. They get matched against the
-        ranked catalog so they stop showing up as new.
+        Paste the {track === "FULL_TIME" ? "full-time roles" : "internships"} you have already applied to. They get
+        matched against the ranked catalog so they stop showing up as new. For{" "}
+        {track === "FULL_TIME" ? "internships" : "full-time roles"}, switch at the top of the sidebar first.
       </p>
 
       <div className="mt-4 card">

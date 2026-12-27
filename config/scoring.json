@@ -3,6 +3,7 @@
   "notes": [
     "ALL scoring knobs live here. lib/scoring/engine.ts hardcodes no weight, keyword, tier or bucket.",
     "This file is re-read and content-hashed on every scoring run; a hash change rescoring all listings.",
+    "Everything outside 'tracks' is for both searches. 'tracks.FULL_TIME' is laid over it for full-time roles: objects merge, lists and values replace, null removes.",
     "Every 'patterns' entry is a JavaScript regular-expression source string, compiled case-insensitively.",
     "Keep patterns word-boundary safe: \\bgo\\b must not match 'Google' or 'Chicago'."
   ],
@@ -423,11 +424,18 @@
       ]
     },
     "workAuthorization": {
-      "reason": "Canada/UK/EU work authorization",
+      "_comment": "Rules a role out when every country it names is on this list: all but the US that lib/ingestion/countries.ts can recognise.",
+      "reason": "outside the US",
       "remoteExempt": true,
       "blockedCountries": [
         "CA", "UK", "DE", "FR", "IE", "NL", "ES", "IT", "PL", "SE",
-        "DK", "FI", "NO", "PT", "BE", "AT", "CH", "CZ", "RO", "HU"
+        "DK", "FI", "NO", "PT", "BE", "AT", "CH", "CZ", "RO", "HU",
+        "LU", "GR", "BG", "RS", "HR", "SK", "SI", "EE", "LV", "LT",
+        "UA", "TR", "CY", "MT", "GE", "IN", "SG", "JP", "CN", "HK",
+        "TW", "KR", "VN", "TH", "MY", "ID", "PH", "PK", "BD", "LK",
+        "NP", "AU", "NZ", "IL", "AE", "QA", "SA", "EG", "JO", "LB",
+        "MA", "TN", "NG", "KE", "GH", "ZA", "MX", "BR", "AR", "CL",
+        "CO", "PE", "UY", "CR"
       ]
     },
     "closed": {
@@ -456,5 +464,119 @@
     "maxPostingTextChars": 6000,
     "maxRationaleChars": 300,
     "maxTokens": 4096
+  },
+  "tracks": {
+    "FULL_TIME": {
+      "_comment": "What differs for full-time roles. A list here replaces the shared one whole.",
+      "weights": { "experience": 14 },
+      "experience": {
+        "_comment": "Years of experience asked for (lib/scoring/experience.ts). About half of a new-grad list is plain 'Software Engineer' roles, and this is what tells the entry-level ones apart.",
+        "maxPoints": 100,
+        "newGradLabel": "the title says it's for new graduates",
+        "newGradPatterns": [
+          "\\bnew[-\\s]+(?:(?:college|university)[-\\s]+)?grad(?:uate)?s?\\b",
+          "\\b(?:college|university|campus|recent)[-\\s]+(?:grad(?:uate)?s?|hires?)\\b",
+          "\\bncg\\b",
+          "\\bearly[-\\s]+(?:in[-\\s]+)?career\\b",
+          "\\bentry[-\\s]+level\\b",
+          "\\bgraduates?\\b",
+          "\\bgrad\\s+20\\d{2}\\b",
+          "\\bcampus\\s+full[-\\s]?time\\b"
+        ],
+        "years": [
+          { "upTo": 1, "fraction": 1.0 },
+          { "upTo": 2, "fraction": 0.3 }
+        ],
+        "ruledOutFrom": 3,
+        "missingFraction": 0.6,
+        "missingLabel": "no years of experience stated"
+      },
+      "pay": {
+        "_comment": "$80,000 to $180,000 a year of base pay, over 2080 hours.",
+        "hourlyAtZero": 38.46,
+        "hourlyAtFull": 86.54,
+        "shownPer": "year"
+      },
+      "disqualifiers": {
+        "advancedDegrees": {
+          "mastersNote": "By the time a 2027 role starts you hold a bachelor's and nothing more, so a master's requirement rules it out.",
+          "mastersPatterns": null,
+          "degrees": [
+            { "id": "masters", "reason": "requires a master's", "patterns": ["\\bmaster'?s?\\b", "\\bm\\.?s\\.?\\b", "\\bm\\.?sc\\.?\\b", "\\bm\\.?eng\\.?\\b"] },
+            { "id": "phd", "reason": "requires PhD", "patterns": ["\\bph\\.?\\s?d\\.?\\b", "\\bdoctoral\\b", "\\bdoctorate\\b"] },
+            { "id": "mba", "reason": "requires MBA", "patterns": ["\\bm\\.?b\\.?a\\.?\\b"] },
+            { "id": "jd", "reason": "requires JD", "patterns": ["\\bj\\.?d\\.?\\b", "\\bjuris\\s+doctor\\b"] }
+          ]
+        },
+        "titleLevel": {
+          "notes": "By the job TITLE. Levels are for the noun before them, so 'Level 3' alone (entry level at some companies) isn't one, and 'Member of Technical Staff' is a job title, not a rank.",
+          "exemptPatterns": [],
+          "rules": [
+            {
+              "id": "phd",
+              "reason": "for PhD graduates",
+              "patterns": ["\\bph\\.?\\s?d\\.?(?![a-z])", "\\b(?:post)?doctoral\\b"],
+              "exemptPatterns": ["\\bbachelor[’']?s?\\b", "\\bb\\.?s\\.?\\s*(?:/|,|or\\b|and\\b|&)", "(?:[/,&]|\\bor|\\band)\\s*b\\.?s\\.?(?![a-z])"]
+            },
+            {
+              "id": "masters",
+              "reason": "for master's graduates",
+              "patterns": ["\\bmaster[’']?s\\b", "\\bm\\.?s\\.?\\s*(?:/|,|or\\b|and\\b|&)\\s*ph", "\\(m\\.?s\\.?\\)"],
+              "exemptPatterns": ["\\bbachelor[’']?s?\\b", "\\bb\\.?s\\.?\\s*(?:/|,|or\\b|and\\b|&)", "(?:[/,&]|\\bor|\\band)\\s*b\\.?s\\.?(?![a-z])"]
+            },
+            {
+              "id": "mba",
+              "reason": "for MBA graduates",
+              "patterns": ["\\bm\\.?b\\.?a\\.?(?![a-z])"]
+            },
+            {
+              "id": "senior",
+              "reason": "senior role",
+              "patterns": [
+                "\\bsenior\\b",
+                "\\bsr\\b",
+                "(?<!technical\\s)\\bstaff\\b(?!\\s+(?:i|1)\\b)",
+                "\\bprincipal\\b",
+                "\\blead\\b",
+                "\\bdirector\\b",
+                "\\bdistinguished\\b",
+                "\\bvice\\s+president\\b",
+                "\\b(?:engineering|development|software)\\s+manager\\b",
+                "^(?!.*\\b(?:engineer|developer|scientist)\\b).*\\bmanager\\b"
+              ],
+              "exemptPatterns": [
+                "\\bnew[-\\s]+grad(?:uate)?s?\\b",
+                "\\bentry[-\\s]+level\\b",
+                "\\bearly[-\\s]+career\\b",
+                "\\b(?:associate|junior|jr)\\s*(?:-|–|/|to|through)\\s*(?:senior|sr|staff|lead|principal)\\b"
+              ]
+            },
+            {
+              "id": "level",
+              "reason": "level II or above",
+              "patterns": ["\\b(?:engineer|developer|programmer|scientist|analyst|swe|sde|sre)\\s*,?\\s*(?:level\\s*)?(?:ii|iii|iv|v|[2-9])\\b(?!\\s*(?:&|-?\\s*(?:month|year|week)))"],
+              "exemptPatterns": [
+                "\\bnew[-\\s]+grad(?:uate)?s?\\b",
+                "\\bentry[-\\s]+level\\b",
+                "\\bearly[-\\s]+career\\b",
+                "\\b(?:i|1)\\s*(?:/|,|-|–|or\\b|and\\b|to\\b|&)\\s*(?:ii|iii|iv|v|[2-9])\\b"
+              ]
+            }
+          ]
+        },
+        "workAuthorization": { "remoteExempt": false }
+      },
+      "thresholds": { "llmMin": 50 },
+      "llm": {
+        "candidate": [
+          "A computer science student at the University of Georgia (UGA), based in the US and looking for work there.",
+          "They finish their bachelor's in Spring 2027 (May) and can start full time from June 2027. Until then they are still in school.",
+          "They will hold a bachelor's degree then, not a master's or a PhD.",
+          "Their experience is internships, coursework and projects: no full-time work yet.",
+          "They want a first full-time software engineering job.",
+          "Their focus is backend, infrastructure, distributed systems and security. They are comfortable in Go, TypeScript, Python, C/C++, Docker, Kubernetes, AWS and Linux."
+        ]
+      }
+    }
   }
 }

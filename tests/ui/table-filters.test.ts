@@ -61,6 +61,8 @@ function row(overrides: Partial<ListingRow> = {}): ListingRow {
     jobrightUrl: null,
     score: 50,
     llmAdjustment: null,
+    payHourly: null,
+    minYears: null,
     postedAt: day(-3),
     firstSeen: day(-3),
     deadline: null,
@@ -265,6 +267,7 @@ describe("URL query round trip", () => {
       search: "backend -amazon",
       showDisqualified: true,
       showDismissed: true,
+      showClosed: true,
       hideApplied: true,
       chipSaved: true,
       chipApplied: true,
@@ -367,19 +370,20 @@ describe("parseSavedViews", () => {
 });
 
 describe("saved-view updates", () => {
-  const v = (id: string, name: string, isDefault = false): SavedView => ({ id, name, query: "", isDefault });
+  const track = "INTERNSHIP" as const;
+  const v = (id: string, name: string, isDefault = false): SavedView => ({ track, id, name, query: "", isDefault });
   let n = 0;
   const newId = () => `new${++n}`;
 
   it("adds a new view", () => {
-    expect(withViewSaved([v("a", "A")], { name: "B", query: "posted=1", isDefault: false }, newId)).toEqual([
+    expect(withViewSaved([v("a", "A")], { track, name: "B", query: "posted=1", isDefault: false }, newId)).toEqual([
       v("a", "A"),
-      { id: "new1", name: "B", query: "posted=1", isDefault: false },
+      { track, id: "new1", name: "B", query: "posted=1", isDefault: false },
     ]);
   });
 
   it("overwrites a view of the same name, ignoring case, in place", () => {
-    const out = withViewSaved([v("a", "Backend"), v("b", "Other")], { name: "backend", query: "cat=Software", isDefault: false }, newId);
+    const out = withViewSaved([v("a", "Backend"), v("b", "Other")], { track, name: "backend", query: "cat=Software", isDefault: false }, newId);
     expect(out.map((x) => [x.id, x.name, x.query])).toEqual([
       ["a", "backend", "cat=Software"],
       ["b", "Other", ""],
@@ -387,21 +391,39 @@ describe("saved-view updates", () => {
   });
 
   it("keeps the default when the default view is re-saved without the box ticked", () => {
-    const out = withViewSaved([v("a", "Main", true)], { name: "Main", query: "q=x", isDefault: false }, newId);
+    const out = withViewSaved([v("a", "Main", true)], { track, name: "Main", query: "q=x", isDefault: false }, newId);
     expect(out[0].isDefault).toBe(true);
   });
 
   it("allows only one default", () => {
-    const out = withViewSaved([v("a", "A", true), v("b", "B")], { name: "B", query: "", isDefault: true }, newId);
+    const out = withViewSaved([v("a", "A", true), v("b", "B")], { track, name: "B", query: "", isDefault: true }, newId);
     expect(out.map((x) => x.isDefault)).toEqual([false, true]);
-    expect(withDefaultView(out, "a").map((x) => x.isDefault)).toEqual([true, false]);
-    expect(withDefaultView(out, null).some((x) => x.isDefault)).toBe(false);
+    expect(withDefaultView(out, track, "a").map((x) => x.isDefault)).toEqual([true, false]);
+    expect(withDefaultView(out, track, null).some((x) => x.isDefault)).toBe(false);
   });
 
   it("refuses a new view past the limit, but still updates an existing one", () => {
     const full = Array.from({ length: MAX_VIEWS }, (_, i) => v(`id${i}`, `View ${i}`));
-    expect(() => withViewSaved(full, { name: "One more", query: "", isDefault: false }, newId)).toThrow(ViewLimitError);
-    expect(withViewSaved(full, { name: "View 3", query: "q=y", isDefault: false }, newId)).toHaveLength(MAX_VIEWS);
+    expect(() => withViewSaved(full, { track, name: "One more", query: "", isDefault: false }, newId)).toThrow(ViewLimitError);
+    expect(withViewSaved(full, { track, name: "View 3", query: "q=y", isDefault: false }, newId)).toHaveLength(MAX_VIEWS);
+  });
+
+  it("keeps each track's names and default to itself", () => {
+    const full: SavedView = { ...v("f", "Backend", true), track: "FULL_TIME" };
+    const out = withViewSaved([v("a", "Backend", true), full], { track: "FULL_TIME", name: "Backend", query: "q=go", isDefault: true }, newId);
+    expect(out.map((x) => [x.id, x.query, x.isDefault])).toEqual([
+      ["a", "", true],
+      ["f", "q=go", true],
+    ]);
+    expect(withDefaultView(out, "FULL_TIME", null).map((x) => x.isDefault)).toEqual([true, false]);
+  });
+
+  it("takes views saved before there were tracks as internship views", () => {
+    const old = { id: "a", name: "Mine", query: "", isDefault: true };
+    expect(parseSavedViews([old, { ...old, id: "b", track: "FULL_TIME" }])).toEqual([
+      { ...old, track: "INTERNSHIP" },
+      { ...old, id: "b", track: "FULL_TIME" },
+    ]);
   });
 
   it("deletes by id", () => {

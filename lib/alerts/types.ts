@@ -1,4 +1,5 @@
 import type { AlertChannel, AlertKind } from "@/generated/prisma/enums";
+import type { Track } from "@/lib/tracks";
 
 /**
  * Shared shapes for the alerts package.
@@ -21,6 +22,7 @@ export const ALERT_CHANNELS = ["DISCORD", "EMAIL"] as const;
  */
 export interface AlertListing {
   id: string;
+  track: Track;
   company: string;
   title: string;
   /** Already collapsed to one display string by `primaryLocation`. */

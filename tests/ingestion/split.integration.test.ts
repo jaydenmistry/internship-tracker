@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { hasTestDatabase } from "../db-url";
 import fixtures from "../fixtures/split/merged-pair.json";
-import { normalizeSimplifyRecord } from "@/lib/ingestion/adapters/simplify";
+import { simplifyAdapter } from "@/lib/ingestion/adapters/simplify";
 import { normalizeInternListRecord } from "@/lib/ingestion/adapters/intern-list";
 import { sha256 } from "@/lib/ingestion/pipeline";
 import type {
@@ -22,7 +22,7 @@ const hasDb = hasTestDatabase();
 
 /** Normalize a fixture record the way its adapter would during a run. */
 function simplify(record: unknown): NormalizedListing {
-  const result = normalizeSimplifyRecord(record);
+  const result = simplifyAdapter.normalizeRecord!(record);
   if (!result.ok) throw new Error(`fixture is not a valid simplify record: ${result.error}`);
   return result.listing;
 }

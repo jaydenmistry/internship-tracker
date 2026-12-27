@@ -10,6 +10,8 @@ import {
   filterRows,
   formatCount,
   formatDeadline,
+  formatExperience,
+  formatSalary,
   formatScore,
   isClosingSoon,
   isFilterActive,
@@ -20,6 +22,7 @@ import {
   relativeAge,
   safeHttpUrl,
   scoreTone,
+  sortPresets,
   sortRows,
   visibleRows,
   type FilterState,
@@ -63,6 +66,8 @@ function listing(overrides: Partial<ListingRow> = {}): ListingRow {
     jobrightUrl: null,
     score: 50,
     llmAdjustment: null,
+    payHourly: null,
+    minYears: null,
     postedAt: day(-3),
     firstSeen: day(-3),
     deadline: null,
@@ -653,5 +658,63 @@ describe("presentation helpers", () => {
 
   it("formats the result count with thousands separators", () => {
     expect(formatCount(312, 2893)).toBe("312 of 2,893");
+  });
+});
+
+describe("closed postings", () => {
+  const CLOSED = "posting likely closed";
+  const rows = () =>
+    prep(
+      { id: "open" },
+      { id: "closed", likelyClosed: true, disqualified: true, disqualifyReasons: [CLOSED] },
+      { id: "phd", disqualified: true, disqualifyReasons: ["requires PhD"] },
+      { id: "closed-phd", likelyClosed: true, disqualified: true, disqualifyReasons: ["requires PhD", CLOSED] },
+      { id: "interviewing", likelyClosed: true, disqualified: true, disqualifyReasons: [CLOSED], status: "INTERVIEW" },
+    );
+  const shown = (patch: Partial<FilterState>) =>
+    filterRows(rows(), { ...EMPTY_FILTER, ...patch }, NOW).map((r) => r.id);
+
+  it("each hidden pile has its own switch", () => {
+    // A role you're in process for shows whatever happened to the posting.
+    expect(shown({})).toEqual(["open", "interviewing"]);
+    expect(shown({ showClosed: true })).toEqual(["open", "closed", "interviewing"]);
+    expect(shown({ showDisqualified: true })).toEqual(["open", "phd", "interviewing"]);
+    // Closed and ruled out on other grounds needs both.
+    expect(shown({ showClosed: true, showDisqualified: true })).toHaveLength(5);
+  });
+});
+
+describe("the full-time columns", () => {
+  it("shows pay as a yearly salary", () => {
+    expect(formatSalary(62.5)).toBe("$130k");
+    expect(formatSalary(null)).toBe("—");
+  });
+
+  it("shows the experience asked for, and what a title says when the posting doesn't", () => {
+    const label = (minYears: number | null, title = "Software Engineer") => formatExperience({ minYears, title });
+    expect([0, 1, 2].map((n) => label(n))).toEqual(["none", "1+ yr", "2+ yrs"]);
+    expect(label(null)).toBe("—");
+    expect(label(null, "Software Engineer, New Grad")).toBe("new grad");
+  });
+
+  it("sorts by them, roles that don't say last either way", () => {
+    const rows = prep(
+      { id: "none" },
+      { id: "two", minYears: 2, payHourly: 50 },
+      { id: "zero", minYears: 0, payHourly: 90 },
+      { id: "grad", title: "Software Engineer, New Grad", payHourly: 70 },
+    );
+    const order = (key: "pay" | "experience", dir: "asc" | "desc") => sortRows(rows, { key, dir }).map((r) => r.id);
+    expect(order("experience", "asc")).toEqual(["zero", "grad", "two", "none"]);
+    expect(order("experience", "desc").at(-1)).toBe("none");
+    expect(order("pay", "desc")).toEqual(["zero", "grad", "two", "none"]);
+    expect(order("pay", "asc").at(-1)).toBe("none");
+  });
+
+  it("offers sorting by them on the full-time side only", () => {
+    const labels = (track: "INTERNSHIP" | "FULL_TIME") => sortPresets(track).map((p) => p.label);
+    expect(labels("FULL_TIME")).toContain("Highest pay");
+    expect(labels("INTERNSHIP")).not.toContain("Highest pay");
+    expect(nextSort({ key: "rank", dir: "asc" }, "pay")).toEqual({ key: "pay", dir: "desc" });
   });
 });

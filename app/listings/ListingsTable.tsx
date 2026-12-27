@@ -8,17 +8,21 @@ import {
   useMemo,
   useRef,
   useState,
+  useTransition,
   type CSSProperties,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
+import { useRouter } from "next/navigation";
 import Badge from "@/components/Badge";
 import Toast from "@/components/Toast";
 import { writePreference } from "@/components/preferences";
+import { isSwitching } from "@/components/track-on-screen";
 import type { ListingRow } from "@/lib/listings/query";
 import type { SavedView } from "@/lib/listings/views";
+import type { Track } from "@/lib/tracks";
 import ChecklistMenu from "./ChecklistMenu";
 import ContextMenu from "./ContextMenu";
 import type { Point } from "./context-menu";
@@ -32,10 +36,10 @@ import Toolbar from "./Toolbar";
 import {
   columnName,
   compactTemplate,
-  DEFAULT_LAYOUT,
+  defaultLayout,
   gridMinWidth,
   gridTemplate,
-  LAYOUT_COOKIE,
+  layoutCookie,
   serializeLayout,
   toggleColumn,
   toggleToolbarItem,
@@ -53,9 +57,13 @@ import {
   deadlineUrgency,
   fetchBadge,
   formatDeadline,
+  formatExperience,
+  formatSalary,
   formatScore,
   hasApplied,
   hiddenAsDisqualified,
+  isClosedAway,
+  isRuledOut,
   pickNextBest,
   HIGH_SCORE_THRESHOLD,
   isClosingSoon,
@@ -81,7 +89,12 @@ import { useRowActions } from "./useRowActions";
 const ROW_HEIGHT = 36;
 
 interface Props {
+  /** The side of the app these rows are from. The page remounts the table when it changes. */
+  track: Track;
   rows: ListingRow[];
+  /** Whether `rows` includes closed postings, and how many there are. */
+  closedLoaded: boolean;
+  closedCount: number;
   /** Rendered "now", handed down by the server so SSR and hydration agree. */
   nowIso: string;
   /** Filters + sort to open with: the URL's query, or the default saved view's. */
@@ -91,7 +104,17 @@ interface Props {
   initialLayout: TableLayout;
 }
 
-export default function ListingsTable({ rows, nowIso, initialQuery, views, initialLayout }: Props) {
+export default function ListingsTable({
+  track,
+  rows,
+  closedLoaded,
+  closedCount,
+  nowIso,
+  initialQuery,
+  views,
+  initialLayout,
+}: Props) {
+  const router = useRouter();
   const base = useMemo(() => prepareRows(rows), [rows]);
 
   const [filter, setFilter] = useState<FilterState>(() => viewFromQuery(initialQuery).filter);
@@ -113,10 +136,13 @@ export default function ListingsTable({ rows, nowIso, initialQuery, views, initi
   const wrapRef = useRef<HTMLDivElement>(null);
   const headRef = useRef<HTMLDivElement>(null);
 
-  const setLayout = useCallback((next: TableLayout) => {
-    setLayoutState(next);
-    writePreference(LAYOUT_COOKIE, serializeLayout(next));
-  }, []);
+  const setLayout = useCallback(
+    (next: TableLayout) => {
+      setLayoutState(next);
+      writePreference(layoutCookie(track), serializeLayout(next, track));
+    },
+    [track],
+  );
   const columns = useMemo(() => visibleColumns(layout), [layout]);
   const columnIds = useMemo(() => columns.map((c) => c.id), [columns]);
   const toolbarHidden = useMemo(() => new Set(layout.toolbarHidden), [layout.toolbarHidden]);
@@ -186,15 +212,39 @@ export default function ListingsTable({ rows, nowIso, initialQuery, views, initi
   // with replaceState (no history entry per keystroke, no server round trip)
   // and debounced, since browsers throttle rapid history writes.
   const currentQuery = useMemo(() => viewToQuery({ filter, sort }), [filter, sort]);
+  // Closed postings come with the page only when it was asked for them, so
+  // turning them on asks again.
+  const needsClosed = filter.showClosed && !closedLoaded;
   useEffect(() => {
+    // Next takes a replaceState for a navigation, so writing the address while
+    // the closed rows are on their way would call them off. They bring it along.
+    if (needsClosed) return;
     const id = setTimeout(() => {
+      if (isSwitching()) return;
       const next = currentQuery ? `?${currentQuery}` : window.location.pathname;
       if (window.location.search !== (currentQuery ? `?${currentQuery}` : "")) {
         window.history.replaceState(null, "", next);
       }
     }, 300);
     return () => clearTimeout(id);
+    // initialQuery: a page that arrives after the filters moved on brings an old address.
+  }, [currentQuery, needsClosed, initialQuery]);
+
+  const [loadingClosed, startLoadingClosed] = useTransition();
+  /** The query those rows were asked for with, until they arrive. */
+  const [asked, setAsked] = useState<string | null>(null);
+  const latestQuery = useRef(currentQuery);
+  useEffect(() => {
+    latestQuery.current = currentQuery;
   }, [currentQuery]);
+  useEffect(() => {
+    if (!needsClosed) return;
+    const query = latestQuery.current;
+    startLoadingClosed(() => {
+      setAsked(query);
+      router.replace(`/?${query}`, { scroll: false });
+    });
+  }, [needsClosed, router]);
 
   const applyView = useCallback((query: string) => {
     const view = viewFromQuery(query);
@@ -209,15 +259,17 @@ export default function ListingsTable({ rows, nowIso, initialQuery, views, initi
   const [seenQuery, setSeenQuery] = useState(initialQuery);
   if (initialQuery !== seenQuery) {
     setSeenQuery(initialQuery);
-    if (initialQuery !== currentQuery) {
+    // Our own request coming back: a filter changed since then stays changed.
+    if (initialQuery === asked) setAsked(null);
+    else if (initialQuery !== currentQuery) {
       const view = viewFromQuery(initialQuery);
       setFilter(view.filter);
       setSort(view.sort);
     }
   }
 
-  // Chip counts respect the disqualified/dismissed toggles so the numbers match
-  // what clicking the chip would actually show.
+  // Chip counts respect the "show" toggles so the numbers match what clicking
+  // the chip would actually show.
   const counts = useMemo(() => {
     let disqualified = 0;
     let dismissed = 0;
@@ -228,12 +280,14 @@ export default function ListingsTable({ rows, nowIso, initialQuery, views, initi
     let fetchIssues = 0;
     let sent = 0;
     for (const row of patched) {
+      const closedAway = isClosedAway(row) && !filter.showClosed;
       // Counts what the toggle reveals: roles you're in process for show anyway.
-      if (hiddenAsDisqualified(row)) disqualified += 1;
+      if (isRuledOut(row) && !closedAway) disqualified += 1;
       if (row.dismissed) dismissed += 1;
       if (hasApplied(row.statusKey)) sent += 1;
       const hidden =
-        (hiddenAsDisqualified(row) && !filter.showDisqualified) ||
+        closedAway ||
+        (isRuledOut(row) && !filter.showDisqualified) ||
         (row.dismissed && !filter.showDismissed) ||
         (filter.hideApplied && hasApplied(row.statusKey));
       if (hidden) continue;
@@ -243,8 +297,16 @@ export default function ListingsTable({ rows, nowIso, initialQuery, views, initi
       if ((row.score ?? -Infinity) >= HIGH_SCORE_THRESHOLD) highScore += 1;
       if (fetchBadge(row.fetchStatus)) fetchIssues += 1;
     }
-    return { disqualified, dismissed, sent, saved, applied, closingSoon, highScore, fetchIssues };
-  }, [patched, filter.showDisqualified, filter.showDismissed, filter.hideApplied, now]);
+    return { disqualified, dismissed, closed: closedCount, sent, saved, applied, closingSoon, highScore, fetchIssues };
+  }, [
+    patched,
+    closedCount,
+    filter.showDisqualified,
+    filter.showDismissed,
+    filter.showClosed,
+    filter.hideApplied,
+    now,
+  ]);
 
   // React Compiler skips any component using this hook (it returns functions it
   // can't safely memoize). That's accepted here: every expensive value in this
@@ -527,6 +589,7 @@ export default function ListingsTable({ rows, nowIso, initialQuery, views, initi
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <Toolbar
+        track={track}
         filter={filter}
         onChange={setFilter}
         sort={sort}
@@ -540,6 +603,7 @@ export default function ListingsTable({ rows, nowIso, initialQuery, views, initi
         }}
         shown={visible.length}
         total={base.length}
+        loading={loadingClosed}
         counts={counts}
         views={savedViews}
         currentQuery={currentQuery}
@@ -572,7 +636,7 @@ export default function ListingsTable({ rows, nowIso, initialQuery, views, initi
             ref={scrollRef}
             tabIndex={-1}
             role="grid"
-            aria-label="Ranked internship listings"
+            aria-label={track === "FULL_TIME" ? "Ranked full-time listings" : "Ranked internship listings"}
             aria-rowcount={visible.length}
             onScroll={(e) => {
               if (headRef.current) headRef.current.scrollLeft = e.currentTarget.scrollLeft;
@@ -581,7 +645,9 @@ export default function ListingsTable({ rows, nowIso, initialQuery, views, initi
           >
             {visible.length === 0 ? (
               <p className="px-3 py-12 text-center text-body text-faint">
-                Nothing matches these filters.
+                {base.length > 0
+                  ? "Nothing matches these filters."
+                  : `No ${track === "FULL_TIME" ? "full-time roles" : "internships"} yet. They arrive with the next refresh.`}
               </p>
             ) : (
               <div
@@ -687,10 +753,10 @@ export default function ListingsTable({ rows, nowIso, initialQuery, views, initi
             {
               label: "Restore default columns",
               disabled:
-                layout.hidden.length === 0 &&
+                layout.hidden.join() === defaultLayout(track).hidden.join() &&
                 Object.keys(layout.widths).length === 0 &&
-                layout.order.join() === DEFAULT_LAYOUT.order.join(),
-              onSelect: () => setLayout({ ...DEFAULT_LAYOUT, toolbarHidden: layout.toolbarHidden }),
+                layout.order.join() === defaultLayout(track).order.join(),
+              onSelect: () => setLayout({ ...defaultLayout(track), toolbarHidden: layout.toolbarHidden }),
             },
           ]}
           onClose={() => setLayoutMenu(null)}
@@ -882,6 +948,26 @@ const Row = memo(function Row({
         {row.locationCount > 1 && (
           <span className="ml-1 text-faint">+{row.locationCount - 1}</span>
         )}
+      </span>
+    ),
+    pay: (
+      <span
+        key="pay"
+        data-col="pay"
+        className="lt-cell text-right text-subhead text-dim tabular-nums"
+        title={row.payHourly === null ? "the posting doesn't say" : "a year, the middle of the range the posting gives"}
+      >
+        {formatSalary(row.payHourly)}
+      </span>
+    ),
+    experience: (
+      <span
+        key="experience"
+        data-col="experience"
+        className="lt-cell text-subhead text-dim"
+        title={row.minYears === null ? "the posting doesn't say" : "years of experience the posting requires"}
+      >
+        {formatExperience(row)}
       </span>
     ),
     age: (

@@ -1,9 +1,10 @@
 import type { TrackerApplication } from "@/lib/applications/tracker";
+import { TRACK_LABELS } from "@/lib/tracks";
 
 /**
  * Applications CSV export. The columns are exactly the headers the bulk import
  * parser understands (lib/applications/import.ts), so an exported file
- * round-trips through /import: per-row status, applied date and notes restore.
+ * round-trips through /import: per-row status, applied date, track and notes restore.
  */
 export const CSV_COLUMNS = [
   "Company",
@@ -11,6 +12,7 @@ export const CSV_COLUMNS = [
   "Location",
   "Status",
   "Applied",
+  "Track",
   "Req ID",
   "URL",
   "Notes",
@@ -71,6 +73,7 @@ export function applicationsToCsv(apps: TrackerApplication[]): string {
         cell(a.location),
         cell(a.status),
         cell(a.appliedAt ? a.appliedAt.slice(0, 10) : null),
+        cell(TRACK_LABELS[a.track]),
         cell(a.requisitionId),
         cell(a.url),
         cell(a.notes),

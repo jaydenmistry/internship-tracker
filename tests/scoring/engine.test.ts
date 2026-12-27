@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { loadScoringConfig, type ScoringConfig } from "@/lib/scoring/config";
 import { scoreListing, type ScoringInput } from "@/lib/scoring/engine";
 
-const { config } = loadScoringConfig();
+const { config, configs } = loadScoringConfig();
 
 /** Fixed clock for every test — the engine never reads the wall clock. */
 const NOW = new Date("2026-09-18T12:00:00.000Z");
@@ -613,7 +613,7 @@ describe("disqualifiers — work authorization", () => {
     const result = scoreListing(listing(overrides), config, NOW);
     expect(result.disqualified).toBe(disqualified);
     if (disqualified) {
-      expect(result.disqualifyReasons).toContain("Canada/UK/EU work authorization");
+      expect(result.disqualifyReasons).toContain("outside the US");
     }
   });
 });
@@ -648,7 +648,7 @@ describe("disqualifiers — closed and sponsorship", () => {
     );
     expect(result.disqualifyReasons).toEqual([
       "requires PhD",
-      "Canada/UK/EU work authorization",
+      "outside the US",
       "posting likely closed",
     ]);
   });
@@ -874,10 +874,96 @@ describe("golden listings", () => {
 
     expect(result.ruleScore).toBe(0);
     expect(result.disqualified).toBe(true);
-    expect(result.disqualifyReasons).toEqual(["Canada/UK/EU work authorization"]);
+    expect(result.disqualifyReasons).toEqual(["outside the US"]);
     expect(result.breakdown.techFit.points).toBe(8); // Python
     expect(result.breakdown.roleType.points).toBe(60); // data / ML
     expect(result.breakdown.location.points).toBe(0); // outside the US
     expect(result.breakdown.freshness.points).toBe(50);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The full-time side
+// ---------------------------------------------------------------------------
+
+describe("full-time roles", () => {
+  const role = (overrides: Partial<ScoringInput> = {}) =>
+    scoreListing(listing({ title: "Software Engineer", terms: [], ...overrides }), configs.FULL_TIME, NOW);
+
+  it.each([
+    "Software Engineer, New Grad",
+    "Software Engineer I",
+    "Software Engineer 1",
+    "Junior Software Engineer",
+    "Member of Technical Staff - ML Systems",
+    "Staff 1 Software Engineer",
+    "Software Engineer I/II",
+    "Software Engineer 1 - 4, Navigation Systems",
+    "Software Engineer, V&V",
+    "Software Developer 3 Month Contract",
+    "Forward Deployed Software Engineer (Associate to Principal)",
+    "Engineer II, Software - New Grad",
+    "Embedded Software Engineer - Level 3",
+    "Software Engineer, Secrets Manager",
+    "Software Engineer New Grad (BS/MS/PhD)",
+  ])("leaves %s in", (title) => expect(role({ title }).disqualifyReasons).toEqual([]));
+
+  it.each([
+    ["Senior Software Engineer", "senior role"],
+    ["Staff Software Engineer", "senior role"],
+    ["Engineering Manager", "senior role"],
+    ["Software Engineer II", "level II or above"],
+    ["Software Engineer 2 - AI-Native Development", "level II or above"],
+    ["Software Engineer - AI/Machine Learning - PhD", "for PhD graduates"],
+    ["Data Science New Grad - Master’s degree", "for master's graduates"],
+  ])("rules out %s", (title, reason) => expect(role({ title }).disqualifyReasons).toContain(reason));
+
+  it("doesn't rule out new-grad titles, which internships do", () => {
+    const title = "Software Engineer, New Grad";
+    expect(role({ title }).disqualified).toBe(false);
+    expect(scoreListing(listing({ title }), config, NOW).disqualifyReasons).toEqual(["new-grad role"]);
+  });
+
+  it("rules out a role that only takes a master's, which internships don't", () => {
+    const degrees = ["Master's", "PhD"];
+    expect(role({ degrees }).disqualifyReasons).toEqual(["requires a master's", "requires PhD"]);
+    expect(scoreListing(listing({ degrees }), config, NOW).disqualified).toBe(false);
+    expect(role({ degrees: ["Bachelor's", "Master's"] }).disqualified).toBe(false);
+  });
+
+  it("counts the experience a role asks for", () => {
+    const points = (postingText: string | null, title?: string) => {
+      const result = role({ postingText, ...(title ? { title } : {}) });
+      return [result.breakdown.experience.points, result.minYears, result.disqualifyReasons];
+    };
+    expect(points("0-2 years of experience")).toEqual([100, 0, []]);
+    expect(points("2+ years of professional experience")).toEqual([30, 2, []]);
+    expect(points("5+ years of professional experience")).toEqual([0, 5, ["asks for 5+ years of experience"]]);
+    expect(points("Build things.")).toEqual([60, null, []]);
+    expect(points(null)).toEqual([60, null, []]);
+    // The title outranks a stray "3 years" further down.
+    expect(points("3+ years of programming experience", "Software Engineer, New Grad")).toEqual([100, 3, []]);
+  });
+
+  it("doesn't look at experience for internships", () => {
+    const result = scoreListing(listing({ postingText: "5+ years of professional experience" }), config, NOW);
+    expect(result.breakdown).not.toHaveProperty("experience");
+    expect(result).toMatchObject({ minYears: null, disqualified: false });
+  });
+
+  it("puts salaries on a yearly scale, and remembers what it read", () => {
+    const at = (salary: string) => role({ salary }).breakdown.pay;
+    expect(at("$80,000 a year").points).toBeCloseTo(0, 0);
+    expect(at("$130,000 a year").points).toBeCloseTo(50, 0);
+    expect(at("$180,000 a year").points).toBeCloseTo(100, 0);
+    expect(at("$130,000 a year").evidence[0]).toContain("about $130,000 a year");
+    expect(role({ salary: "$130,000 a year" }).payHourly).toBeCloseTo(62.5);
+    expect(role().payHourly).toBeNull();
+  });
+
+  it("rules out a remote role in another country; for internships it stays in", () => {
+    const canada = { countries: ["CA"], locations: ["Remote Canada"], remote: true };
+    expect(role(canada).disqualifyReasons).toEqual(["outside the US"]);
+    expect(scoreListing(listing(canada), config, NOW).disqualified).toBe(false);
   });
 });

@@ -339,6 +339,45 @@ describe("assessmentKey — which question a saved assessment answered", () => {
   });
 });
 
+describe("the two searches", () => {
+  const { configs } = loadScoringConfig();
+  const systemFor = async (track: "INTERNSHIP" | "FULL_TIME") => {
+    const client = mockClient(json(0, "Fine."));
+    await assessPosting(input, client, { track, candidate: configs[track].llm.candidate });
+    return client.calls[0].system;
+  };
+
+  it("asks about the search the posting is for", async () => {
+    const [intern, full] = [await systemFor("INTERNSHIP"), await systemFor("FULL_TIME")];
+    expect(intern).toContain("one candidate's internship search");
+    expect(intern).toContain("If it only takes bachelor's students");
+    expect(full).toContain("a first\nfull-time job");
+    expect(full).toContain("years of professional experience");
+    expect(full).not.toMatch(/internship search|class year/);
+    // The scale and the "Check:" rule are shared.
+    for (const line of ["  -15  they can't take it", 'start the rationale with "Check:"']) {
+      expect(intern).toContain(line);
+      expect(full).toContain(line);
+    }
+  });
+
+  it("keeps their saved answers apart", () => {
+    const candidate = ["The same person."];
+    expect(assessmentKey({ candidate, track: "FULL_TIME" })).not.toBe(assessmentKey({ candidate }));
+    expect(assessmentKey({ candidate, track: "INTERNSHIP" })).toBe(assessmentKey({ candidate }));
+  });
+
+  it("asks internships exactly what the saved assessments answered", () => {
+    // Changing this key marks every saved internship assessment as out of date,
+    // which costs a Claude call each to put right. If you meant to, update it,
+    // measure the new prompt (see createScoringClient) and ask for a re-read.
+    const { model, effort, candidate, maxAdjustment, maxPostingTextChars } = configs.INTERNSHIP.llm;
+    expect(assessmentKey({ track: "INTERNSHIP", model, effort, candidate, maxAdjustment, maxPostingTextChars })).toBe(
+      "78ad228469ecb3a7",
+    );
+  });
+});
+
 describe("prompt-injection hardening", () => {
   it("neutralises a posting that tries to close the data fence", async () => {
     const client = mockClient(json(0, "Ignored."));

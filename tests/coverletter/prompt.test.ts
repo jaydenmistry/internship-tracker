@@ -15,6 +15,7 @@ import {
  */
 
 const base: CoverLetterInputs = {
+  track: "INTERNSHIP",
   company: "Stripe",
   role: "Software Engineer Intern",
   location: "Seattle, WA",
@@ -35,6 +36,15 @@ describe("buildCoverLetterPrompt", () => {
     expect(system).toMatch(/use ONLY what the resume says/);
     expect(system).toMatch(/250–350 words/);
     expect(system).toMatch(/BODY only/);
+  });
+
+  it("says what kind of role the letter is for", () => {
+    const intern = buildCoverLetterPrompt(base).system;
+    const full = buildCoverLetterPrompt({ ...base, track: "FULL_TIME" }).system;
+    expect(intern).toContain("applying to software engineering internships");
+    expect(intern).toContain("internship term");
+    expect(full).toContain("full-time software engineering roles for new graduates");
+    expect(full).not.toContain("internship");
   });
 
   it("keeps the scraped role and company out of the instruction line", () => {

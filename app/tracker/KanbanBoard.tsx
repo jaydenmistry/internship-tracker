@@ -13,6 +13,7 @@ interface Props {
   apps: TrackerApplication[];
   nowMs: number;
   onStatus: (id: string, status: AppStatus) => void;
+  onMove: (app: TrackerApplication) => void;
   notes: NotesApi;
 }
 
@@ -21,7 +22,7 @@ interface Props {
  * horizontal scroll. The per-card select is the primary (keyboard-accessible)
  * way to move a card; drag-and-drop between columns is a pointer shortcut.
  */
-export default function KanbanBoard({ apps, nowMs, onStatus, notes }: Props) {
+export default function KanbanBoard({ apps, nowMs, onStatus, onMove, notes }: Props) {
   const columns = groupIntoColumns(apps);
   const [dropTarget, setDropTarget] = useState<AppStatus | null>(null);
 
@@ -66,7 +67,7 @@ export default function KanbanBoard({ apps, nowMs, onStatus, notes }: Props) {
           <ol className="flex flex-col gap-2 p-2 pt-0.5">
             {col.apps.map((app) => (
               <li key={app.id}>
-                <KanbanCard app={app} nowMs={nowMs} onStatus={onStatus} notes={notes} />
+                <KanbanCard app={app} nowMs={nowMs} onStatus={onStatus} onMove={onMove} notes={notes} />
               </li>
             ))}
           </ol>
@@ -80,11 +81,13 @@ export function KanbanCard({
   app,
   nowMs,
   onStatus,
+  onMove,
   notes,
 }: {
   app: TrackerApplication;
   nowMs: number;
   onStatus: (id: string, status: AppStatus) => void;
+  onMove: (app: TrackerApplication) => void;
   notes: NotesApi;
 }) {
   return (
@@ -119,7 +122,7 @@ export function KanbanCard({
         </span>
       )}
       <div className="flex flex-wrap items-center gap-1 text-subhead text-faint">
-        <Markers app={app} />
+        <Markers app={app} onMove={onMove} />
         {app.score !== null && (
           <span className="font-mono tabular-nums text-dim" title={`score ${app.score}, rank ${app.rank ?? "—"}`}>
             {app.score}

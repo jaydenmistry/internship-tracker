@@ -21,9 +21,9 @@ import type { AdapterResult, FetchContext, NormalizedListing, SourceAdapter } fr
 
 /**
  * Company job boards: every watched Greenhouse, Lever and Ashby board, read
- * through its public feed, keeping the tech internships. A role shows up here
- * as soon as the company posts it, with its full description, rather than
- * when a curated list gets to it.
+ * through its public feed, keeping the tech internships and the software roles
+ * for new graduates. A role shows up here as soon as the company posts it, with
+ * its full description, rather than when a curated list gets to it.
  *
  * The watchlist grows by itself (lib/ingestion/boards/store.ts discovers a
  * board from any apply link pointing into one) and is managed on /boards.
@@ -33,8 +33,8 @@ import type { AdapterResult, FetchContext, NormalizedListing, SourceAdapter } fr
  * them alive instead of marking them likely closed. Only a run where every
  * board failed — the network, not the boards — fails as a whole.
  *
- * Etiquette: politeFetch (robots.txt, ≥1s between requests to one host,
- * timeouts). The three systems are different hosts, so they run side by
+ * Etiquette: politeFetch (robots.txt, ≥1s between requests to one site,
+ * timeouts). The three systems are different sites, so they run side by
  * side, each one board at a time.
  */
 
@@ -44,7 +44,7 @@ export interface JobBoardsDeps {
   leftAsIs(): Promise<string[]>;
   /** `countFailures: false` records the outcome without moving any board toward a pause. */
   record(checks: BoardCheck[], now: Date, opts: { countFailures: boolean }): Promise<void>;
-  /** Injected for tests; the per-host rate limit awaits it. */
+  /** Injected for tests; the per-site rate limit awaits it. */
   sleep?(ms: number): Promise<void>;
 }
 
@@ -77,7 +77,12 @@ async function checkBoard(board: WatchedBoard, ctx: DetailContext): Promise<Boar
       return fail("parse_failed");
     }
     const feed = readFeed(board, board.companyName, await res.json());
-    return { board, check: { key: board.key, status: "ok", total: feed.total, kept: feed.kept.length }, kept: feed.kept };
+    const { total, kept, counts } = feed;
+    return {
+      board,
+      check: { key: board.key, status: "ok", total, internships: counts.INTERNSHIP, newGrad: counts.FULL_TIME },
+      kept,
+    };
   } catch (err) {
     ctx.log(`${board.key}: unreadable feed: ${err instanceof Error ? err.message : String(err)}`);
     return fail("parse_failed");
@@ -161,7 +166,10 @@ export function createJobBoardsAdapter(deps: JobBoardsDeps): SourceAdapter {
       ];
 
       const issues = failed.length > 0 ? `, ${failed.length} failed` : "";
-      fctx.log(`checked ${outcomes.length} board(s)${issues}: ${listings.length} internship(s)`);
+      const newGrad = listings.filter((l) => l.track === "FULL_TIME").length;
+      fctx.log(
+        `checked ${outcomes.length} board(s)${issues}: ${listings.length - newGrad} internship(s), ${newGrad} new-grad role(s)`,
+      );
       return { listings, rawPayload, unverified };
     },
   };

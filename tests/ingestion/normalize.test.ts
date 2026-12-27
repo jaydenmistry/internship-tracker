@@ -3,7 +3,6 @@ import {
   buildDedupKey,
   canonicalizeUrl,
   isJobrightUrl,
-  deriveCountries,
   extractRequisitionId,
   locationBucket,
   normalizeCompany,
@@ -86,36 +85,6 @@ describe("locationBucket", () => {
     [[], false, "unknown"],
   ])("%j (remote=%s) → %j", (locations, remote, expected) => {
     expect(locationBucket(locations, remote)).toBe(expected);
-  });
-});
-
-describe("deriveCountries", () => {
-  it.each([
-    [["Atlanta, GA"], false, ["US"]],
-    [["Washington, DC"], false, ["US"]],
-    [["Toronto, ON, Canada"], false, ["CA"]],
-    [["Toronto, ON"], false, ["CA"]],
-    [["Vancouver"], false, ["CA"]],
-    // Region code beats the Canadian-city fallback.
-    [["Vancouver, WA"], false, ["US"]],
-    [["London, UK"], false, ["UK"]],
-    [["London, United Kingdom"], false, ["UK"]],
-    [["Berlin, Germany"], false, ["DE"]],
-    [["Dublin, Ireland"], false, ["IE"]],
-    [["Amsterdam, Netherlands"], false, ["NL"]],
-    [["Stockholm, Sweden"], false, ["SE"]],
-    // Bare "Remote" → US (this app's context is US-remote).
-    [["Remote"], false, ["US"]],
-    [["Remote in USA"], false, ["US"]],
-    [[], true, ["US"]],
-    // Multi-country, deduped, insertion order.
-    [["Atlanta, GA", "Toronto, ON"], false, ["US", "CA"]],
-    [["Atlanta, GA", "Austin, TX"], false, ["US"]],
-    // Unknown.
-    [["Narnia"], false, []],
-    [[], false, []],
-  ])("%j (remote=%s) → %j", (locations, remote, expected) => {
-    expect(deriveCountries(locations, remote)).toEqual(expected);
   });
 });
 
@@ -209,6 +178,13 @@ describe("extractRequisitionId", () => {
       "https://jobs.ashbyhq.com/dryft/3f1c261d-9b65-412b-9f17-34b8968bdd78/application",
       "3f1c261d-9b65-412b-9f17-34b8968bdd78",
     ],
+    // An Ashby org can be a UUID as well: the job's is the second one.
+    [
+      "https://jobs.ashbyhq.com/f7d8749a-72d6-407c-bf98-292ea630c73a/661d7ac4-51df-454d-82c8-2a0d94852036/application?embed=true",
+      "661d7ac4-51df-454d-82c8-2a0d94852036",
+    ],
+    ["https://www.amazon.jobs/en/jobs/10637561/apply", "10637561"],
+    ["https://amazon.jobs/jobs/10637561", "10637561"],
     // AMD-style careers site; query params ignored.
     ["https://careers.amd.com/jobs/91866?icims=1", "91866"],
     // iCIMS.
@@ -231,6 +207,7 @@ describe("extractRequisitionId", () => {
     "https://www.google.com/careers/jobs",
     "https://bmo.wd3.myworkdayjobs.com/External/job/San-Ramon-CA-USA/No-Req-Suffix-Here",
     "https://jobs.lever.co/hermeus/not-a-uuid",
+    "https://jobs.ashbyhq.com/f7d8749a-72d6-407c-bf98-292ea630c73a",
     "not a url",
     // gh_jid must look like a Greenhouse id; a junk value is not an identity.
     "https://example.test/careers?gh_jid=not-a-number",

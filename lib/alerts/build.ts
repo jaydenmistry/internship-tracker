@@ -1,5 +1,6 @@
 import type { AlertChannel, AlertFollowUp, AlertKind, AlertListing, BuiltAlert } from "./types";
-import type { AlertSettings } from "./settings";
+import { minimumsFor, type AlertSettings } from "./settings";
+import { takingTurns, TRACKS, type Track } from "@/lib/tracks";
 import { DISCORD_CONTENT_LIMIT } from "./channels/discord";
 
 /**
@@ -160,6 +161,12 @@ export function isAlertable(l: AlertListing): boolean {
   return !l.dismissed && !l.disqualified && !l.likelyClosed;
 }
 
+/** Whether a listing's score reaches its track's minimum of this kind. */
+function reaches(l: AlertListing, settings: AlertSettings, which: "digest" | "high"): boolean {
+  const min = minimumsFor(settings, l.track);
+  return min !== null && l.score !== null && l.score >= min[which];
+}
+
 /** Highest score first, then oldest-seen, then id — stable across runs. */
 function byPriority(a: AlertListing, b: AlertListing): number {
   const as = a.score ?? -1;
@@ -201,9 +208,21 @@ function renderFollowUp(f: AlertFollowUp, o: BuildOptions, markdown: boolean): s
   return `  • ${line}\n      ${link}`;
 }
 
+interface DigestSection {
+  headline: string;
+  shown: AlertListing[];
+  hidden: number;
+}
+
+const DIGEST_NOUNS: Record<Track, [one: string, many: string]> = {
+  INTERNSHIP: ["role", "roles"],
+  FULL_TIME: ["full-time role", "full-time roles"],
+};
+
 /**
- * Listings first seen inside the lookback window that score at or above the
- * digest minimum, plus the networking follow-ups due today or earlier.
+ * Listings first seen inside the lookback window that score at or above their
+ * track's digest minimum, internships before full-time roles, plus the
+ * networking follow-ups due today or earlier.
  * Returns null only when BOTH are empty — an empty digest is noise, and
  * sending one would burn the day's dedupe key.
  *
@@ -218,27 +237,29 @@ export function buildDailyDigest(
   followUps: readonly AlertFollowUp[] = [],
 ): BuiltAlert | null {
   const cutoff = o.now.getTime() - settings.digestLookbackHours * 3_600_000;
-  const eligible = listings
-    .filter(
-      (l) =>
-        isAlertable(l) &&
-        l.score !== null &&
-        l.score >= settings.digestMinScore &&
-        l.firstSeen.getTime() >= cutoff,
-    )
-    .sort(byPriority);
+  const sections = TRACKS.flatMap((track): DigestSection[] => {
+    const min = minimumsFor(settings, track);
+    const eligible = listings
+      .filter(
+        (l) =>
+          l.track === track && isAlertable(l) && reaches(l, settings, "digest") && l.firstSeen.getTime() >= cutoff,
+      )
+      .sort(byPriority);
+    if (!min || eligible.length === 0) return [];
+    const [one, many] = DIGEST_NOUNS[track];
+    const shown = eligible.slice(0, settings.maxItemsPerDigest);
+    return [
+      {
+        headline:
+          `${eligible.length} new ${eligible.length === 1 ? one : many} scoring ${min.digest}+ ` +
+          `(last ${settings.digestLookbackHours}h)`,
+        shown,
+        hidden: eligible.length - shown.length,
+      },
+    ];
+  });
 
-  if (eligible.length === 0 && followUps.length === 0) return null;
-
-  const shown = eligible.slice(0, settings.maxItemsPerDigest);
-  const hidden = eligible.length - shown.length;
-  const noun = eligible.length === 1 ? "role" : "roles";
-  const listingHeadline =
-    eligible.length > 0
-      ? `${eligible.length} new ${noun} scoring ${settings.digestMinScore}+ ` +
-        `(last ${settings.digestLookbackHours}h)`
-      : null;
-  const more = hidden > 0 ? `…and ${hidden} more in the app.` : null;
+  if (sections.length === 0 && followUps.length === 0) return null;
 
   const fuShown = followUps.slice(0, MAX_FOLLOW_UPS_PER_DIGEST);
   const fuHidden = followUps.length - fuShown.length;
@@ -246,7 +267,9 @@ export function buildDailyDigest(
     followUps.length > 0 ? `${followUps.length} follow-up${followUps.length === 1 ? "" : "s"} due` : null;
   const fuMore = fuHidden > 0 ? `…and ${fuHidden} more on /network.` : null;
 
-  const headline = [listingHeadline, fuHeadline].filter(Boolean).join(" · ");
+  const headline = [...sections.map((s) => s.headline), fuHeadline].filter(Boolean).join(" · ");
+  // With one kind of role the headline above says it all; two need telling apart.
+  const titled = sections.length > 1;
 
   const textFollowUps = fuHeadline
     ? [`${fuHeadline}:`, fuShown.map((f) => renderFollowUp(f, o, false)).join("\n"), fuMore]
@@ -256,12 +279,21 @@ export function buildDailyDigest(
     kind: "DAILY_DIGEST",
     baseKey: baseKeys.dailyDigest(o.now, o.timeZone),
     listingId: null,
-    listingIds: shown.map((l) => l.id),
+    listingIds: sections.flatMap((s) => s.shown.map((l) => l.id)),
     subject: `Daily digest: ${headline}`,
     // Follow-ups go FIRST: they're short (capped) and actionable, and the
     // Discord channel truncates at 2,000 characters — after the listings they
     // would be the first thing cut.
-    text: [headline, "", ...textFollowUps, ...shown.map((l) => renderItem(l, o, false)), more]
+    text: [
+      headline,
+      "",
+      ...textFollowUps,
+      ...sections.flatMap((s) => [
+        titled ? `${s.headline}:` : null,
+        ...s.shown.map((l) => renderItem(l, o, false)),
+        s.hidden > 0 ? `…and ${s.hidden} more in the app.` : null,
+      ]),
+    ]
       .filter((p) => p !== null)
       .join("\n\n"),
     discord: fitDiscordDigest(
@@ -269,8 +301,11 @@ export function buildDailyDigest(
       fuHeadline ? `**${escapeDiscord(fuHeadline)}**` : null,
       fuShown.map((f) => renderFollowUp(f, o, true)),
       fuHidden,
-      shown.map((l) => renderItem(l, o, true)),
-      hidden,
+      sections.map((s) => ({
+        header: titled ? `**${escapeDiscord(s.headline)}**` : null,
+        items: s.shown.map((l) => renderItem(l, o, true)),
+        hidden: s.hidden,
+      })),
     ),
   };
 }
@@ -288,8 +323,7 @@ function fitDiscordDigest(
   fuHeader: string | null,
   fuItems: string[],
   fuAlreadyHidden: number,
-  listingItems: string[],
-  listingsAlreadyHidden: number,
+  sections: ReadonlyArray<{ header: string | null; items: string[]; hidden: number }>,
 ): string {
   const moreLine = (fu: number, roles: number) =>
     [
@@ -316,37 +350,47 @@ function fitDiscordDigest(
       fuShown += 1;
     }
   }
-  let listingsShown = 0;
-  for (const item of listingItems) {
-    if (!add(item, "\n\n")) break;
-    listingsShown += 1;
+  let listingsLeft = 0;
+  for (const [i, section] of sections.entries()) {
+    // Each later section keeps room for its own title and one listing, so a
+    // long first one can't push the second out altogether.
+    const reserved = sections.slice(i + 1).reduce((n, s) => n + (s.header?.length ?? 0) + (s.items[0]?.length ?? 0) + 4, 0);
+    let shown = 0;
+    for (const item of section.items) {
+      const piece = shown === 0 && section.header ? `${section.header}\n\n${item}` : item;
+      if (body.length + piece.length + reserved > budget || !add(piece, "\n\n")) break;
+      shown += 1;
+    }
+    listingsLeft += section.hidden + (section.items.length - shown);
   }
 
-  const trailer = moreLine(
-    fuAlreadyHidden + (fuItems.length - fuShown),
-    listingsAlreadyHidden + (listingItems.length - listingsShown),
-  );
+  const trailer = moreLine(fuAlreadyHidden + (fuItems.length - fuShown), listingsLeft);
   return trailer ? `${body}\n\n${trailer}` : body;
 }
 
-/** One immediate alert per listing at or above the high-score threshold. */
+/** Internships are the default, so only the other kind is named. */
+const kindSuffix = (l: AlertListing): string => (l.track === "FULL_TIME" ? ", full-time" : "");
+
+/**
+ * One immediate alert per listing at or above its track's high-score threshold.
+ * The sides take turns: a run sends only so many, and by score alone a backlog
+ * on one side would hold the other's back until it was through.
+ */
 export function buildHighScoreAlerts(
   listings: readonly AlertListing[],
   settings: AlertSettings,
   o: BuildOptions,
 ): BuiltAlert[] {
-  return listings
-    .filter((l) => isAlertable(l) && l.score !== null && l.score >= settings.highScoreMin)
-    .sort(byPriority)
-    .map((l) => ({
-      kind: "HIGH_SCORE" as const,
-      baseKey: baseKeys.highScore(l.id),
-      listingId: l.id,
-      listingIds: [l.id],
-      subject: `High match ${scoreLabel(l.score)}: ${collapse(l.company)} — ${collapse(l.title)}`,
-      text: [`A new listing scored ${scoreLabel(l.score)}.`, "", renderItem(l, o, false)].join("\n"),
-      discord: [`**High match — ${scoreLabel(l.score)}**`, renderItem(l, o, true)].join("\n"),
-    }));
+  const best = listings.filter((l) => isAlertable(l) && reaches(l, settings, "high")).sort(byPriority);
+  return takingTurns(best).map((l) => ({
+    kind: "HIGH_SCORE" as const,
+    baseKey: baseKeys.highScore(l.id),
+    listingId: l.id,
+    listingIds: [l.id],
+    subject: `High match ${scoreLabel(l.score)}${kindSuffix(l)}: ${collapse(l.company)} — ${collapse(l.title)}`,
+    text: [`A new listing scored ${scoreLabel(l.score)}.`, "", renderItem(l, o, false)].join("\n"),
+    discord: [`**High match — ${scoreLabel(l.score)}${kindSuffix(l)}**`, renderItem(l, o, true)].join("\n"),
+  }));
 }
 
 /**
@@ -364,7 +408,7 @@ export function buildClosingSoonAlerts(
       if (!isAlertable(l) || l.applied || l.deadline === null) return false;
       const days = calendarDaysBetween(o.now, l.deadline, o.timeZone);
       if (days < 0 || days > settings.closingSoonDays) return false;
-      return l.saved || (l.score !== null && l.score >= settings.highScoreMin);
+      return l.saved || reaches(l, settings, "high");
     })
     .sort((a, b) => {
       const ad = a.deadline!.getTime();

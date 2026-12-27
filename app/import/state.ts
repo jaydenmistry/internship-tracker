@@ -1,4 +1,4 @@
-import { isPreselected, type MatchVerdict, type RowMatch } from "@/lib/applications/import";
+import { isPreselected, type ImportRow, type MatchVerdict, type RowMatch } from "@/lib/applications/import";
 import type { CatalogHit, ReviewCandidate, ReviewRow } from "./types";
 
 /**
@@ -153,16 +153,8 @@ export function decisionsReducer(state: DecisionMap, event: DecisionEvent): Deci
   }
 }
 
-export interface CommitRowInput {
-  lineNumber: number;
-  company: string;
-  role: string;
-  location?: string;
-  requisitionId?: string;
-  url?: string;
-  raw: string;
-  listingId: string | null;
-}
+/** The row as parsed, its own status, date, track and notes included, and what to link it to. */
+export type CommitRowInput = ImportRow & { listingId: string | null };
 
 /** Drops skipped rows and flattens the rest into the server action's payload. */
 export function buildCommitPayload(
@@ -174,16 +166,7 @@ export function buildCommitPayload(
     const d = decisions[row.key] ?? defaultDecision(row);
     if (d.action === "skip") continue;
     if (d.action === "link" && !d.listingId) continue;
-    out.push({
-      lineNumber: row.row.lineNumber,
-      company: row.row.company,
-      role: row.row.role,
-      location: row.row.location,
-      requisitionId: row.row.requisitionId,
-      url: row.row.url,
-      raw: row.row.raw,
-      listingId: d.action === "link" ? d.listingId : null,
-    });
+    out.push({ ...row.row, listingId: d.action === "link" ? d.listingId : null });
   }
   return out;
 }

@@ -6,7 +6,7 @@ import {
 } from "@/lib/ingestion/pipeline";
 import type { SourceAdapter } from "@/lib/ingestion/adapters/types";
 import type { LlmClient } from "@/lib/scoring/llm";
-import { rescoreListings, orchestrationSettings, type RescoreSummary } from "@/lib/scoring/rescore";
+import { rescoreListings, trackSettings, type RescoreSummary } from "@/lib/scoring/rescore";
 import { loadScoringConfig } from "@/lib/scoring/config";
 
 /**
@@ -61,21 +61,20 @@ export async function runFullCycle(opts: CycleOptions = {}): Promise<CycleSummar
 
   let detail = { fetched: 0, errors: 0 };
   if (!opts.skipDetail) {
-    const { config } = loadScoringConfig();
-    const { detailFetchMin } = orchestrationSettings(config);
+    const settings = trackSettings(loadScoringConfig().configs);
     // Gate on gateScore (techFit excluded), NOT ruleScore: gating on a score
     // that counts missing posting text as zero is what starved this stage.
     const selector = (l: DetailCandidate) =>
       !l.dismissed &&
       !l.likelyClosed &&
       !l.disqualified &&
-      (l.gateScore === null || l.gateScore >= detailFetchMin);
+      (l.gateScore === null || l.gateScore >= settings[l.track].detailFetchMin);
     detail = await runDetailFetch({
       now,
       log,
       fetchImpl: opts.fetchImpl,
       selector,
-      minGateScore: detailFetchMin,
+      minGateScore: Math.min(settings.INTERNSHIP.detailFetchMin, settings.FULL_TIME.detailFetchMin),
     });
   }
 

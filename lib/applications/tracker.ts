@@ -6,6 +6,7 @@ import { TRACKER_STATUSES } from "@/lib/applications/statuses";
 import { primaryLocation } from "@/lib/listings/location";
 import { normalizeCompany } from "@/lib/ingestion/normalize";
 import { loadContactCountsByCompany } from "@/lib/networking/contacts";
+import type { Track } from "@/lib/tracks";
 
 /**
  * Read/write model for the tracker views (kanban/list + dashboard).
@@ -39,6 +40,7 @@ const RESPONDED: ReadonlySet<AppStatus> = new Set<AppStatus>([
 
 export interface TrackerApplication {
   id: string;
+  track: Track;
   listingId: string | null;
   /** From the linked listing when present, else what the user typed. */
   company: string;
@@ -69,9 +71,10 @@ export interface TrackerApplication {
   hasCoverLetter: boolean;
 }
 
-export async function loadTrackerApplications(): Promise<TrackerApplication[]> {
+/** One track's applications, or everything (the CSV export). */
+export async function loadTrackerApplications(track?: Track): Promise<TrackerApplication[]> {
   const apps = await prisma.application.findMany({
-    where: { status: { not: "NOT_APPLIED" } },
+    where: { status: { not: "NOT_APPLIED" }, track },
     include: {
       listing: {
         select: {
@@ -100,6 +103,7 @@ export async function loadTrackerApplications(): Promise<TrackerApplication[]> {
     const contactCount = (key && contactCounts.get(key)) || 0;
     return {
     id: a.id,
+    track: a.track,
     listingId: a.listingId,
     company: a.listing?.company.name ?? a.companyName ?? "(unknown company)",
     role: a.listing?.title ?? a.roleTitle ?? "(unknown role)",
@@ -176,8 +180,9 @@ export function computeDashboard(
   };
 }
 
-export async function loadDashboardStats(): Promise<DashboardStats> {
+export async function loadDashboardStats(track?: Track): Promise<DashboardStats> {
   const apps = await prisma.application.findMany({
+    where: { track },
     select: { status: true, appliedAt: true, events: { select: { toStatus: true } } },
   });
   return computeDashboard(
@@ -213,6 +218,18 @@ export async function setApplicationStatus(
   }
   await recordStatus(applicationId, status, { occurredAt: opts.now ?? new Date(), note: opts.note });
   return { removed: false };
+}
+
+/**
+ * Puts an application you typed in by hand on the other side. One tied to a
+ * listing is always on its listing's side, so there is nothing to move.
+ */
+export async function moveApplication(applicationId: string, track: Track): Promise<void> {
+  const { count } = await prisma.application.updateMany({
+    where: { id: applicationId, listingId: null },
+    data: { track },
+  });
+  if (count === 0) throw new Error("it belongs to a listing, or it's gone");
 }
 
 /** Clearing the notes on a notes-only (NOT_APPLIED) row removes the row. */

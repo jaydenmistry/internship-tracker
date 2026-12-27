@@ -1,3 +1,4 @@
+import { otherTrack, type Track } from "@/lib/tracks";
 import { prisma } from "@/lib/db";
 import type { Prisma } from "@/generated/prisma/client";
 import type {
@@ -67,15 +68,17 @@ export interface CompanyListingOption {
   title: string;
 }
 
-/** Listings at a company a message can be "about", best-ranked first. */
-export async function loadCompanyListings(companyId: string | null): Promise<CompanyListingOption[]> {
+/** Listings at a company a message can be "about": the given track's first, best-ranked first within each. */
+export async function loadCompanyListings(companyId: string | null, track: Track): Promise<CompanyListingOption[]> {
   if (!companyId) return [];
-  return prisma.listing.findMany({
-    where: { companyId, dismissed: false },
-    select: { id: true, title: true },
-    orderBy: [{ rank: { sort: "asc", nulls: "last" } }, { firstSeen: "desc" }],
-    take: 100,
-  });
+  const find = (which: Track) =>
+    prisma.listing.findMany({
+      where: { companyId, dismissed: false, track: which },
+      select: { id: true, title: true },
+      orderBy: [{ rank: { sort: "asc", nulls: "last" } }, { firstSeen: "desc" }],
+      take: 100,
+    });
+  return [...(await find(track)), ...(await find(otherTrack(track)))];
 }
 
 async function ensureListingAtCompany(

@@ -11,7 +11,8 @@ import type { StatusAftermath } from "@/lib/applications/progress";
 import { unlock } from "@/components/celebrate/sound";
 import Toast, { type ToastData } from "@/components/Toast";
 import { celebrationMessage, momentFor } from "@/lib/celebrate/moments";
-import { setTrackerNotesAction, setTrackerStatusAction } from "./actions";
+import { otherTrack, TRACK_LABELS } from "@/lib/tracks";
+import { moveApplicationAction, setTrackerNotesAction, setTrackerStatusAction } from "./actions";
 import KanbanBoard from "./KanbanBoard";
 import ListView from "./ListView";
 import type { NotesApi } from "./NotesEditor";
@@ -126,6 +127,23 @@ export default function TrackerView({ apps, view, nowIso }: Props) {
   useEffect(() => {
     changeStatusRef.current = changeStatus;
   }, [changeStatus]);
+
+  // --- The other side: only for applications typed in by hand --------------
+  const move = useCallback((app: TrackerApplication) => {
+    const to = otherTrack(app.track);
+    const name = `${app.company} — ${app.role}`;
+    setStatusError(null);
+    startTransition(async () => {
+      let res: Awaited<ReturnType<typeof moveApplicationAction>>;
+      try {
+        res = await moveApplicationAction({ applicationId: app.id, track: to });
+      } catch (err) {
+        res = { ok: false, message: err instanceof Error ? err.message : String(err) };
+      }
+      if (res.ok) setToast({ id: Date.now(), kind: "ok", message: `${name} is under ${TRACK_LABELS[to].toLowerCase()} now` });
+      else setStatusError(`Could not move ${name}: ${res.message}.`);
+    });
+  }, []);
 
   // --- Notes: drafts above the cards so nothing is lost on re-render -------
   const [open, setOpen] = useState<ReadonlySet<string>>(() => new Set());
@@ -333,13 +351,14 @@ export default function TrackerView({ apps, view, nowIso }: Props) {
               {noMatches}
             </p>
           )}
-          <KanbanBoard apps={visible} nowMs={nowMs} onStatus={changeStatus} notes={notes} />
+          <KanbanBoard apps={visible} nowMs={nowMs} onStatus={changeStatus} onMove={move} notes={notes} />
         </>
       ) : (
         <ListView
           apps={visible}
           nowMs={nowMs}
           onStatus={changeStatus}
+          onMove={move}
           notes={notes}
           emptyHint={noMatches || <EmptyHint />}
         />

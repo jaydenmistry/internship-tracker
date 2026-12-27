@@ -2,15 +2,17 @@
 
 import { useState, useTransition } from "react";
 import type { SavedView } from "@/lib/listings/views";
+import type { Track } from "@/lib/tracks";
 import { deleteViewAction, saveViewAction, setDefaultViewAction } from "./actions";
 import FilterMenu, { PanelHeader } from "./FilterMenu";
 
 /**
  * Saved views: a named filters-and-sort combination, one click to reapply.
- * Stored server-side so they follow the user across devices; the one marked
- * as default opens whenever `/` is visited without a query of its own.
+ * Stored server-side so they follow the user across devices, for the track they
+ * were saved on; the one marked as default opens whenever `/` is visited without a query of its own.
  */
 interface Props {
+  track: Track;
   views: SavedView[];
   /** The table's current query, as `viewToQuery` writes it. */
   currentQuery: string;
@@ -20,7 +22,7 @@ interface Props {
 
 type Result = Awaited<ReturnType<typeof saveViewAction>>;
 
-export default function ViewsMenu({ views, currentQuery, onApply, onChange }: Props) {
+export default function ViewsMenu({ track, views, currentQuery, onApply, onChange }: Props) {
   const [name, setName] = useState("");
   const [asDefault, setAsDefault] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -48,7 +50,7 @@ export default function ViewsMenu({ views, currentQuery, onApply, onChange }: Pr
 
   const save = () =>
     run(
-      () => saveViewAction({ name, query: currentQuery, isDefault: asDefault }),
+      () => saveViewAction({ track, name, query: currentQuery, isDefault: asDefault }),
       () => {
         setName("");
         setAsDefault(false);
@@ -92,7 +94,7 @@ export default function ViewsMenu({ views, currentQuery, onApply, onChange }: Pr
                   <button
                     type="button"
                     disabled={pending}
-                    onClick={() => run(() => setDefaultViewAction({ id: view.isDefault ? null : view.id }))}
+                    onClick={() => run(() => setDefaultViewAction({ track, id: view.isDefault ? null : view.id }))}
                     title={view.isDefault ? "Stop opening this view by default" : "Open this view by default"}
                     aria-label={view.isDefault ? `Unset ${view.name} as default` : `Make ${view.name} the default`}
                     className={`rounded px-1 ${view.isDefault ? "text-accent" : "text-faint opacity-0 group-hover:opacity-100 focus:opacity-100"} hover:text-ink`}
@@ -102,7 +104,7 @@ export default function ViewsMenu({ views, currentQuery, onApply, onChange }: Pr
                   <button
                     type="button"
                     disabled={pending}
-                    onClick={() => run(() => deleteViewAction({ id: view.id }))}
+                    onClick={() => run(() => deleteViewAction({ track, id: view.id }))}
                     aria-label={`Delete view ${view.name}`}
                     title="Delete this view"
                     className="rounded px-1 text-faint opacity-0 group-hover:opacity-100 hover:text-bad focus:opacity-100"
@@ -128,7 +130,7 @@ export default function ViewsMenu({ views, currentQuery, onApply, onChange }: Pr
                 value={name}
                 maxLength={60}
                 onChange={(e) => setName(e.target.value)}
-                placeholder="e.g. Summer 2027 backend"
+                placeholder={track === "FULL_TIME" ? "e.g. New grad backend" : "e.g. Summer 2027 backend"}
                 className="mt-1 w-full rounded-md border border-line bg-canvas px-1.5 py-[3px] text-callout text-ink placeholder:text-faint focus:border-accent focus:outline-none"
               />
             </label>

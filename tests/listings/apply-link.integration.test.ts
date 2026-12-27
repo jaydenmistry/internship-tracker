@@ -14,6 +14,7 @@ function jobrightListing(overrides: Partial<NormalizedListing> = {}): Normalized
   return {
     source: "fake-intern-list",
     sourceUid: "6aad91e7de327d3e210d33d9",
+    track: "INTERNSHIP",
     company: "Together AI",
     title: "Research Intern, Frontier Agents",
     url: JOBRIGHT,
@@ -80,7 +81,7 @@ describe.skipIf(!hasDb)("apply links for jobright listings (integration)", () =>
       requisitionId: "4977391007",
       detailFetchedAt: null,
     });
-    const [row] = await loadListingRows();
+    const [row] = await loadListingRows({ track: "INTERNSHIP" });
     expect(row.url).toBe("https://job-boards.greenhouse.io/togetherai/jobs/4977391007");
     expect(row.jobrightUrl).toBe(JOBRIGHT);
   });
@@ -100,14 +101,14 @@ describe.skipIf(!hasDb)("apply links for jobright listings (integration)", () =>
   it("keeps the employer's link when jobright's record comes second", async () => {
     await ingest(atsListing());
     await ingest(jobrightListing());
-    const [row] = await loadListingRows();
+    const [row] = await loadListingRows({ track: "INTERNSHIP" });
     expect(row.url).toBe("https://job-boards.greenhouse.io/togetherai/jobs/4977391007");
     expect(row.jobrightUrl).toBe(JOBRIGHT);
   });
 
   it("a listing with no jobright source has no jobright link", async () => {
     await ingest(atsListing());
-    expect((await loadListingRows())[0].jobrightUrl).toBeNull();
+    expect((await loadListingRows({ track: "INTERNSHIP" }))[0].jobrightUrl).toBeNull();
   });
 
   it("a pasted employer link replaces jobright's, without jobright's jr_id", async () => {
@@ -124,7 +125,7 @@ describe.skipIf(!hasDb)("apply links for jobright listings (integration)", () =>
     expect(await prisma.listing.findFirstOrThrow()).toMatchObject({ url: clean, detailFetchedAt: null });
     // The application that pointed at jobright follows.
     expect((await prisma.application.findFirstOrThrow()).applyUrl).toBe(clean);
-    expect((await loadListingRows())[0].jobrightUrl).toBe(JOBRIGHT);
+    expect((await loadListingRows({ track: "INTERNSHIP" }))[0].jobrightUrl).toBe(JOBRIGHT);
   });
 
   it("refuses a jobright link, a non-link, and a listing that already has a direct link", async () => {

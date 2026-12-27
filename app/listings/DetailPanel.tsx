@@ -429,6 +429,9 @@ function Facts({ detail, now }: { detail: ListingDetail; now: number }) {
     ],
   ];
   if (detail.salary) facts.push(["Salary", detail.salary]);
+  if (detail.minYears !== null) {
+    facts.push(["Experience", detail.minYears === 0 ? "none required" : `${detail.minYears}+ year${detail.minYears === 1 ? "" : "s"}`]);
+  }
   if (detail.sponsorship) facts.push(["Sponsorship", detail.sponsorship]);
   if (detail.degrees.length) facts.push(["Degrees", detail.degrees.join(", ")]);
   if (detail.terms.length) facts.push(["Terms", detail.terms.join(", ")]);

@@ -1,14 +1,16 @@
 /**
  * Stage 1 of scoring: pure, deterministic, entirely config-driven.
  *
- * `(listing, config, now) → { ruleScore, breakdown, disqualified, reasons }`.
+ * `(listing, config, now) → { ruleScore, breakdown, disqualified, reasons }`,
+ * where `config` is the settings of the listing's own track (LoadedConfig.configs).
  * No I/O, no Prisma, no `Date.now()` — `now` is always a parameter so tests are
  * stable. Every weight, keyword, ranking, tier and bucket comes from
  * `config/scoring.json`; nothing scoring-related is hardcoded here.
  */
 
 import { COMPONENT_NAMES, type ComponentName, type ScoringConfig } from "@/lib/scoring/config";
-import { parsePay } from "@/lib/scoring/pay";
+import { parseExperience, type Experience } from "@/lib/scoring/experience";
+import { parsePay, type Pay } from "@/lib/scoring/pay";
 
 /**
  * Bump whenever a change here would produce different scores for unchanged
@@ -17,7 +19,7 @@ import { parsePay } from "@/lib/scoring/pay";
  * on its old score. (Forgetting to bump is not fatal — the time-based
  * staleness window in rescore.ts re-scores everything within a day anyway.)
  */
-export const SCORING_ENGINE_VERSION = 5;
+export const SCORING_ENGINE_VERSION = 6;
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -74,6 +76,9 @@ export interface ScoreResult {
   breakdown: Record<string, ComponentScore>;
   disqualified: boolean;
   disqualifyReasons: string[];
+  /** Pay as dollars per hour, and years of experience required, as read above; null when not stated. */
+  payHourly: number | null;
+  minYears: number | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -304,16 +309,40 @@ function scoreDeadlineUrgency(
   ]);
 }
 
-function scorePay(input: ScoringInput, config: ScoringConfig): ComponentScore {
+const WORK_HOURS_PER_YEAR = 2080;
+
+function scorePay(pay: Pay | null, config: ScoringConfig): ComponentScore {
   const cfg = config.pay;
-  const pay = parsePay(input.salary, input.postingText);
   if (pay === null) {
     return component(cfg.missingFraction * cfg.maxPoints, cfg.maxPoints, [cfg.missingLabel]);
   }
   const fraction = (pay.hourly - cfg.hourlyAtZero) / (cfg.hourlyAtFull - cfg.hourlyAtZero);
+  const amount =
+    cfg.shownPer === "year"
+      ? `$${(Math.round((pay.hourly * WORK_HOURS_PER_YEAR) / 1000) * 1000).toLocaleString("en-US")} a year`
+      : `$${Math.round(pay.hourly)}/hr`;
   return component(Math.max(0, Math.min(1, fraction)) * cfg.maxPoints, cfg.maxPoints, [
-    `about $${Math.round(pay.hourly)}/hr (${quote(pay.matched)})`,
+    `about ${amount} (${quote(pay.matched)})`,
   ]);
+}
+
+/** A title that says new grad settles it: such a posting's "3 years" is usually coursework, or a typo. */
+function newGradTitle(input: ScoringInput, cfg: NonNullable<ScoringConfig["experience"]>): string | null {
+  return firstMatch(input.title, cfg.newGradPatterns);
+}
+
+function scoreExperience(
+  input: ScoringInput,
+  experience: Experience | null,
+  cfg: NonNullable<ScoringConfig["experience"]>,
+): ComponentScore {
+  const newGrad = newGradTitle(input, cfg);
+  if (newGrad !== null) return component(cfg.maxPoints, cfg.maxPoints, [`${cfg.newGradLabel} (${quote(newGrad)})`]);
+  if (experience === null) {
+    return component(cfg.missingFraction * cfg.maxPoints, cfg.maxPoints, [cfg.missingLabel]);
+  }
+  const band = cfg.years.find((y) => experience.years <= y.upTo);
+  return component((band?.fraction ?? 0) * cfg.maxPoints, cfg.maxPoints, [`asks for ${quote(experience.matched)}`]);
 }
 
 // ---------------------------------------------------------------------------
@@ -321,7 +350,8 @@ function scorePay(input: ScoringInput, config: ScoringConfig): ComponentScore {
 // ---------------------------------------------------------------------------
 
 /**
- * PhD, MBA and new-grad roles, read from the title alone. Kept apart from
+ * PhD, MBA and new-grad roles (for full-time, senior ones instead), read from
+ * the title alone. Kept apart from
  * `advancedDegreeReasons` on purpose: sources tag graduate roles with degrees
  * ["Bachelor's"] — the degree you must already hold — so that function's
  * bachelor exemption would wave them through. Here only the title itself can
@@ -332,11 +362,22 @@ function titleLevelReasons(input: ScoringInput, config: ScoringConfig): string[]
   if (matchesAny(input.title, cfg.exemptPatterns)) return [];
   const reasons: string[] = [];
   for (const rule of cfg.rules) {
+    if (rule.exemptPatterns && matchesAny(input.title, rule.exemptPatterns)) continue;
     if (matchesAny(input.title, rule.patterns) && !reasons.includes(rule.reason)) {
       reasons.push(rule.reason);
     }
   }
   return reasons;
+}
+
+function experienceReason(
+  input: ScoringInput,
+  experience: Experience | null,
+  config: ScoringConfig,
+): string | null {
+  const cfg = config.experience;
+  if (!cfg || experience === null || experience.years < cfg.ruledOutFrom) return null;
+  return newGradTitle(input, cfg) === null ? `asks for ${experience.years}+ years of experience` : null;
 }
 
 function advancedDegreeReasons(input: ScoringInput, config: ScoringConfig): string[] {
@@ -402,20 +443,25 @@ export function scoreListing(
   config: ScoringConfig,
   now: Date,
 ): ScoreResult {
-  const breakdown: Record<ComponentName, ComponentScore> = {
+  const pay = parsePay(input.salary, input.postingText);
+  const experience = config.experience ? parseExperience(input.postingText) : null;
+  const breakdown: Partial<Record<ComponentName, ComponentScore>> = {
     techFit: scoreTechFit(input, config),
     roleType: scoreRoleType(input, config),
     companyTier: scoreCompanyTier(input, config),
     location: scoreLocation(input, config),
     freshness: scoreFreshness(input, config, now),
     deadlineUrgency: scoreDeadlineUrgency(input, config, now),
-    pay: scorePay(input, config),
+    pay: scorePay(pay, config),
+    ...(config.experience ? { experience: scoreExperience(input, experience, config.experience) } : {}),
   };
 
   const disqualifyReasons: string[] = [
     ...advancedDegreeReasons(input, config),
     ...titleLevelReasons(input, config),
   ];
+  const yearsReason = experienceReason(input, experience, config);
+  if (yearsReason) disqualifyReasons.push(yearsReason);
   const authReason = workAuthorizationReason(input, config);
   if (authReason) disqualifyReasons.push(authReason);
   if (input.likelyClosed) disqualifyReasons.push(config.disqualifiers.closed.reason);
@@ -428,8 +474,9 @@ export function scoreListing(
   let gateWeighted = 0;
   for (const name of COMPONENT_NAMES) {
     const weight = config.weights[name] ?? 0;
-    if (weight <= 0) continue;
-    const { points, max } = breakdown[name];
+    const scored = breakdown[name];
+    if (weight <= 0 || !scored) continue;
+    const { points, max } = scored;
     const fraction = max > 0 ? points / max : 0;
     weightSum += weight;
     weighted += weight * fraction;
@@ -450,5 +497,7 @@ export function scoreListing(
     breakdown,
     disqualified,
     disqualifyReasons,
+    payHourly: pay?.hourly ?? null,
+    minYears: experience?.years ?? null,
   };
 }

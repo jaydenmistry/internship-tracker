@@ -4,8 +4,8 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   extractFaangCompanies,
-  normalizeSimplifyRecord,
   simplifyAdapter,
+  simplifyNewGradAdapter,
 } from "@/lib/ingestion/adapters/simplify";
 import {
   NormalizedListingSchema,
@@ -15,17 +15,20 @@ import {
 const FIXTURES = path.resolve(__dirname, "../fixtures/simplify");
 const listingsFixture = readFileSync(path.join(FIXTURES, "listings.sample.json"), "utf8");
 const readmeFixture = readFileSync(path.join(FIXTURES, "readme.sample.md"), "utf8");
+const newGradFixture = readFileSync(path.join(FIXTURES, "new-grad.sample.json"), "utf8");
 
 /**
- * Hand-counted from listings.sample.json: entries for a term we track (all of
- * them Summer 2027) AND is_visible === true (active AND inactive alike):
- * Aquatic Capital, Salesforce x2, Ellipsis Labs, Fiserv, Kroll, IMC,
- * Grant Thornton, Optiver x2, Perpay, Mercor, Upstart, AMD x3, Anduril,
- * Palantir x2 = 19, of which Fiserv, Kroll, Grant Thornton and Upstart
- * are inactive (active === false).
+ * Hand-counted from listings.sample.json, visible entries only, active or not.
+ * For a term we track (all of them Summer 2027): Aquatic Capital, Salesforce
+ * x2, Ellipsis Labs, Fiserv, Kroll, IMC, Grant Thornton, Optiver x2, Perpay,
+ * Mercor, Upstart, AMD x3, Anduril, Palantir x2 = 19. For no stated term:
+ * Point72 and Shoppers Drug Mart = 2. Fiserv, Kroll, Grant Thornton, Upstart
+ * and Shoppers Drug Mart are inactive.
  */
 const EXPECTED_S27_COUNT = 19;
-const EXPECTED_INACTIVE_COUNT = 4;
+const EXPECTED_NO_TERM = ["Point72", "Shoppers Drug Mart"];
+const EXPECTED_COUNT = EXPECTED_S27_COUNT + EXPECTED_NO_TERM.length;
+const EXPECTED_INACTIVE_COUNT = 5;
 
 interface FakeRoute {
   status?: number;
@@ -96,24 +99,44 @@ describe("simplifyAdapter — primary listings.json path", () => {
     [["Spring 2027", "Fall 2027"], true],
     [["Spring 2027"], false],
     [["Summer 2026"], false],
-    [["N/A"], false],
   ])("terms %j → kept: %s", (terms, kept) => {
-    const result = normalizeSimplifyRecord(entry({ terms }));
+    const result = simplifyAdapter.normalizeRecord!(entry({ terms }));
     expect(result.ok).toBe(kept);
     if (result.ok) expect(result.listing.terms).toEqual(terms);
   });
 
-  it("keeps exactly the Summer 2027 + is_visible entries, including inactive ones", async () => {
+  it.each([
+    ["Software Engineer Intern", ["N/A"], true],
+    ["Software Engineer Intern", [], true],
+    ["Software Engineer Intern (2027)", ["N/A"], true],
+    // The posting doesn't say, but its title does.
+    ["Software Engineer Intern (Summer 2026)", ["N/A"], false],
+    ["2026 Software Engineer Intern", ["N/A"], false],
+  ])("%s with terms %j → kept: %s, as a posting with no term", (title, terms, kept) => {
+    const result = simplifyAdapter.normalizeRecord!(entry({ title, terms }));
+    expect(result.ok).toBe(kept);
+    if (result.ok) expect(result.listing).toMatchObject({ terms: [], track: "INTERNSHIP" });
+  });
+
+  it("files a new-grad role that turns up in the internship list as full-time", () => {
+    const result = simplifyAdapter.normalizeRecord!(entry({ title: "Software Engineer, New Grad" }));
+    expect(result.ok && result.listing.track).toBe("FULL_TIME");
+  });
+
+  it("keeps the visible entries for our terms or for none, including inactive ones", async () => {
     const { ctx } = makeCtx({
       listings: { body: listingsFixture },
       readme: { body: readmeFixture },
     });
     const result = await simplifyAdapter.fetch(ctx);
 
-    expect(result.listings).toHaveLength(EXPECTED_S27_COUNT);
+    expect(result.listings).toHaveLength(EXPECTED_COUNT);
+    const noTerm = result.listings.filter((l) => l.terms.length === 0);
+    expect(noTerm.map((l) => l.company).sort()).toEqual(EXPECTED_NO_TERM);
     for (const listing of result.listings) {
       expect(listing.source).toBe("simplify");
-      expect(listing.terms).toContain("Summer 2027");
+      expect(listing.track).toBe("INTERNSHIP");
+      if (!noTerm.includes(listing)) expect(listing.terms).toContain("Summer 2027");
     }
     const inactive = result.listings.filter((l) => !l.active);
     expect(inactive).toHaveLength(EXPECTED_INACTIVE_COUNT);
@@ -121,6 +144,7 @@ describe("simplifyAdapter — primary listings.json path", () => {
       "Fiserv",
       "Grant Thornton",
       "Kroll",
+      "Shoppers Drug Mart",
       "Upstart",
     ]);
   });
@@ -230,14 +254,14 @@ describe("simplifyAdapter — primary listings.json path", () => {
     expect(logs.some((m) => m.includes("skipped 1"))).toBe(true);
   });
 
-  it("returns an empty result (not a crash) for an empty payload", async () => {
-    const { ctx } = makeCtx({
+  it("doesn't take an empty list to mean every listing has closed", async () => {
+    const { ctx, logs } = makeCtx({
       listings: { body: "[]" },
       readme: { body: readmeFixture },
     });
     const result = await simplifyAdapter.fetch(ctx);
-    expect(result.listings).toEqual([]);
-    expect(result.rawPayload).toBe("[]");
+    expect(result.unverified).toEqual([""]);
+    expect(logs.some((m) => m.includes("holds no entries"))).toBe(true);
   });
 
   it("does not fail when the README fetch fails — FAANG flags just stay false", async () => {
@@ -247,7 +271,7 @@ describe("simplifyAdapter — primary listings.json path", () => {
     ]) {
       const { ctx, logs } = makeCtx({ listings: { body: listingsFixture }, readme });
       const result = await simplifyAdapter.fetch(ctx);
-      expect(result.listings).toHaveLength(EXPECTED_S27_COUNT);
+      expect(result.listings).toHaveLength(EXPECTED_COUNT);
       expect(result.listings.every((l) => l.companyFaangPlus === false)).toBe(true);
       expect(logs.some((m) => m.includes("README"))).toBe(true);
     }
@@ -342,5 +366,74 @@ describe("simplifyAdapter — README table fallback", () => {
       readme: { body: "gone", status: 404 },
     });
     await expect(simplifyAdapter.fetch(ctx)).rejects.toThrow(/README unavailable/);
+  });
+});
+
+// Real entries from SimplifyJobs/New-Grad-Positions, captured 2026-12-27.
+describe("simplifyNewGradAdapter", () => {
+  const readme = `<table><tr>
+    <td><strong><a href="https://simplify.jobs/c/NVIDIA?utm_source=GHList">🔥 NVIDIA</a></strong></td>
+    <td>Software Engineer New Grad 🎓</td><td>Santa Clara, CA</td>
+    <td><a href="https://nvidia.example.com/job/1">Apply</a><a href="https://simplify.jobs/p/1">Simplify</a></td><td>1d</td>
+  </tr></table>`;
+
+  it("keeps the software roles, on the full-time side, with no term", async () => {
+    const { ctx } = makeCtx({ listings: { body: newGradFixture }, readme: { body: readme } });
+    const { listings } = await simplifyNewGradAdapter.fetch(ctx);
+    expect(listings.map((l) => [l.company, l.track, l.active])).toEqual([
+      ["Julius AI", "FULL_TIME", true],
+      ["Synergy ECP", "FULL_TIME", true],
+      ["Snowflake", "FULL_TIME", true],
+      // Filed under hardware, but the title says software.
+      ["NVIDIA", "FULL_TIME", true],
+      // An internship on the wrong list.
+      ["Viavi Solutions", "INTERNSHIP", true],
+      // Closed: kept for the pipeline, which drops the ones it never saw open.
+      ["Pennsylvania State University", "FULL_TIME", false],
+      ["NVIDIA", "FULL_TIME", true],
+    ]);
+    // A technician, a product manager and a hidden entry are left out.
+    expect(listings.every((l) => l.source === "simplify-new-grad" && l.terms.length === 0)).toBe(true);
+  });
+
+  it("reads the FAANG+ marker from inside the company link", async () => {
+    const { ctx } = makeCtx({ listings: { body: newGradFixture }, readme: { body: readme } });
+    const { listings } = await simplifyNewGradAdapter.fetch(ctx);
+    expect([...new Set(listings.filter((l) => l.companyFaangPlus).map((l) => l.company))]).toEqual(["NVIDIA"]);
+  });
+
+  it("falls back to its own README, without the marker in the name", async () => {
+    const { ctx } = makeCtx({ listings: { body: "", status: 500 }, readme: { body: readme } });
+    const { listings, unverified } = await simplifyNewGradAdapter.fetch(ctx);
+    expect(listings).toHaveLength(1);
+    expect(listings[0]).toMatchObject({
+      source: "simplify-new-grad",
+      track: "FULL_TIME",
+      company: "NVIDIA",
+      title: "Software Engineer New Grad",
+      terms: [],
+      companyFaangPlus: true,
+    });
+    expect(unverified).toEqual([""]);
+  });
+
+  it("keeps the fallback to software too: a README row has no category", async () => {
+    const row = (title: string, n: number) =>
+      `<tr><td>Acme ${n}</td><td>${title}</td><td>Austin, TX</td><td><a href="https://acme.example.com/${n}">Apply</a></td><td>1d</td></tr>`;
+    const body = `<table>${["Mechanical Engineer New Grad", "Associate Product Manager", "Data Engineer New Grad", "Software Engineer Intern - Summer 2026"].map(row).join("")}</table>`;
+    const { ctx } = makeCtx({ listings: { body: "", status: 500 }, readme: { body } });
+    const { listings } = await simplifyNewGradAdapter.fetch(ctx);
+    expect(listings.map((l) => l.title)).toEqual(["Data Engineer New Grad"]);
+  });
+
+  it("leaves out an internship for a term nobody follows", async () => {
+    const entry = (JSON.parse(newGradFixture) as Record<string, unknown>[])[0];
+    const body = JSON.stringify([
+      { ...entry, id: "a", title: "Software Engineer Intern - Summer 2026" },
+      { ...entry, id: "b", title: "Software Engineer Intern - Summer 2027" },
+    ]);
+    const { ctx } = makeCtx({ listings: { body }, readme: { body: readme } });
+    const { listings } = await simplifyNewGradAdapter.fetch(ctx);
+    expect(listings.map((l) => [l.title, l.track])).toEqual([["Software Engineer Intern - Summer 2027", "INTERNSHIP"]]);
   });
 });

@@ -4,7 +4,7 @@
  * and extract plain-text description + deadline.
  *
  * All network I/O goes through the injected ctx.fetch and the etiquette layer
- * in net.ts (robots.txt, per-host rate limit, timeouts, User-Agent). Results —
+ * in net.ts (robots.txt, per-site rate limit, timeouts, User-Agent). Results —
  * including failures — are cached in ctx.urlCache so a URL is never fetched
  * twice in one run.
  */
@@ -51,8 +51,8 @@ export interface DetailContext {
   urlCache: Map<string, DetailResult>;
   /** Optional injectable millisecond clock for the rate limiter (defaults to Date.now). */
   nowMs?: () => number;
-  /** Optional caller-owned last-fetch-per-host map; defaults to an internal per-run map. */
-  lastFetchByHost?: Map<string, number>;
+  /** Optional caller-owned last-fetch-per-site map; defaults to an internal per-run map. */
+  lastFetchBySite?: Map<string, number>;
 }
 
 /** Classify an apply URL by ATS. Unknown/invalid URLs are "generic". */

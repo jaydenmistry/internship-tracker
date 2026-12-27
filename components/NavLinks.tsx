@@ -27,7 +27,9 @@ import { applyTheme, SIDEBAR_COOKIE, writePreference, type Theme } from "./prefe
 import { attrSelector, NAV_BUMP_EVENT, prefersReducedMotion } from "./celebrate";
 import { isSoundOn, onSoundChange, setSoundOn } from "./celebrate/sound";
 import GoalRing from "./GoalRing";
+import TrackSwitch from "./TrackSwitch";
 import type { WeekProgress } from "@/lib/applications/progress";
+import type { Track } from "@/lib/tracks";
 
 /**
  * App navigation: a sidebar from 768px up (sidebars.md — two levels at most,
@@ -183,9 +185,11 @@ interface Props {
   initialTheme: Theme;
   /** This week's applications and the goal; null if it couldn't be read. */
   week: WeekProgress | null;
+  /** Which side of the app is showing. */
+  track: Track;
 }
 
-export function Sidebar({ identity, logoutUrl, initialCollapsed, initialTheme, week }: Props) {
+export function Sidebar({ identity, logoutUrl, initialCollapsed, initialTheme, week, track }: Props) {
   const current = currentHref(usePathname() ?? "/");
   const theme = useTheme(initialTheme);
   const [collapsed, setCollapsed] = useState(initialCollapsed);
@@ -231,6 +235,10 @@ export function Sidebar({ identity, logoutUrl, initialCollapsed, initialTheme, w
         <button type="button" onClick={toggle} title={toggleLabel} aria-label={toggleLabel} aria-expanded={!collapsed} className={ICON_BUTTON}>
           {collapsed ? <PanelLeftOpen aria-hidden size={16} /> : <PanelLeftClose aria-hidden size={16} />}
         </button>
+      </div>
+
+      <div className={`shrink-0 pb-3 ${collapsed ? "flex justify-center" : "px-2.5"}`}>
+        <TrackSwitch track={track} variant={collapsed ? "rail" : "segmented"} shortcut />
       </div>
 
       <nav aria-label="Sections" className="flex min-h-0 flex-1 flex-col gap-5 overflow-x-hidden overflow-y-auto px-2.5 pt-1 pb-3">
@@ -295,12 +303,13 @@ export function Sidebar({ identity, logoutUrl, initialCollapsed, initialTheme, w
   );
 }
 
-export function CompactNav({ initialTheme, week }: { initialTheme: Theme; week: WeekProgress | null }) {
+export function CompactNav({ initialTheme, week, track }: Pick<Props, "initialTheme" | "week" | "track">) {
   const current = currentHref(usePathname() ?? "/");
   const theme = useTheme(initialTheme);
   useNavBump();
   return (
     <header className="flex h-12 shrink-0 items-center gap-1 border-b border-line bg-sidebar pr-2 md:hidden">
+      <TrackSwitch track={track} variant="pill" />
       <nav aria-label="Sections" className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto px-2">
         {ALL.filter((item) => item.compact).map((item) => {
           const on = item.href === current;

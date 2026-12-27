@@ -322,6 +322,63 @@ describe("decideMerge — fuzzy matching", () => {
     expect(d.reason).toContain("ambiguous");
   });
 
+  it("reads www. as the same host, so two Amazon jobs stay apart", () => {
+    const d = decideMerge(incoming({ url: "https://www.example.com/jobs/a-role" }), [
+      candidate({ id: "other", url: "https://example.com/jobs/another-role" }),
+    ]);
+    expect(d.action).toBe("create");
+  });
+
+  describe("a second record from a source the listing already has", () => {
+    const from = (url: string) => candidate({ id: "one", url, links: [{ source: "list", url }] });
+
+    it("is another job when the links share nothing, even on different hosts", () => {
+      const d = decideMerge(incoming({ source: "list", url: "https://lifeatacme.com/search/20111" }), [
+        from("https://careers.acme.com/position/10000"),
+      ]);
+      expect(d.action).toBe("create");
+      expect(d.reason).toContain("list lists another job there");
+    });
+
+    it("counts every link in the listing, not only its own", () => {
+      const listing = candidate({
+        id: "one",
+        url: "https://elsewhere.example.com/1",
+        links: [
+          { source: "other", url: "https://elsewhere.example.com/1" },
+          { source: "list", url: "https://careers.acme.com/position/10000" },
+        ],
+      });
+      expect(decideMerge(incoming({ source: "list", url: "https://lifeatacme.com/search/20111" }), [listing]).action).toBe("create");
+      expect(decideMerge(incoming({ source: "new", url: "https://lifeatacme.com/search/20111" }), [listing]).action).toBe("merge");
+    });
+
+    it("is the same job when both links carry its number", () => {
+      const d = decideMerge(incoming({ source: "list", url: "https://acme.jibeapply.com/jobs/1631?icims=1" }), [
+        from("https://careers-acme.icims.com/jobs/1631/job?mobile=true"),
+      ]);
+      expect(d).toMatchObject({ action: "merge", targetId: "one" });
+    });
+
+    it("isn't persuaded by a year both links mention", () => {
+      const d = decideMerge(incoming({ source: "list", url: "https://jobs.acme.com/intern-2027-b" }), [
+        from("https://acme.wd5.myworkdayjobs.com/x/job/intern-2027-a"),
+      ]);
+      expect(d.action).toBe("create");
+    });
+
+    it("may be the same job reposted on jobright, whose links are its own", () => {
+      const d = decideMerge(incoming({ source: "intern-list", url: "https://jobright.ai/jobs/info/b2" }), [
+        candidate({
+          id: "one",
+          url: "https://jobs.example-ats.com/acme/1",
+          links: [{ source: "intern-list", url: "https://jobright.ai/jobs/info/a1" }],
+        }),
+      ]);
+      expect(d).toMatchObject({ action: "merge", targetId: "one" });
+    });
+  });
+
   it("every decision carries a human-readable reason", () => {
     const d = decideMerge(incoming(), [candidate({ id: "only" })]);
     expect(d.reason.length).toBeGreaterThan(0);

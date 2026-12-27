@@ -66,7 +66,7 @@ export default function RefreshButton({ notify }: { notify: (toast: Toast) => vo
         kind: added > 0 ? "celebrate" : "ok",
         message:
           added > 0
-            ? `✨ ${added.toLocaleString("en-US")} new listing${added === 1 ? "" : "s"}${failed}`
+            ? `✨ ${added.toLocaleString("en-US")} new listing${added === 1 ? "" : "s"}, internships and full-time together${failed}`
             : `Up to date: no new listings${failed}`,
       });
       celebrateRefresh(buttonRef.current, added);

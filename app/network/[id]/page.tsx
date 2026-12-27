@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import { loadCompanyNames, loadContact } from "@/lib/networking/contacts";
 import { displayTimeZone, followUpContext, peekFollowUpState } from "@/lib/networking/followups";
 import { loadCompanyListings, loadTimeline } from "@/lib/networking/messages";
+import { loadTrack } from "@/lib/track-setting";
 import { loadContactReferrals, loadReferrableApplications } from "@/lib/networking/referrals";
 import ContactView from "./ContactView";
 import { draftingConfigured } from "@/lib/claude/draftClient";
@@ -25,7 +26,7 @@ export default async function ContactPage({ params, searchParams }: PageProps<"/
   const contact = await loadContact(id);
   if (!contact) notFound();
   const timeline = await loadTimeline(id);
-  const listings = await loadCompanyListings(contact.companyId);
+  const listings = await loadCompanyListings(contact.companyId, await loadTrack());
   const referrals = await loadContactReferrals(id);
   const referrable = await loadReferrableApplications();
   const companyNames = await loadCompanyNames();

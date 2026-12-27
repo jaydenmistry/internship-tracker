@@ -7,9 +7,10 @@ import type { DashboardStats, TrackerApplication } from "@/lib/applications/trac
 vi.mock("@/app/tracker/actions", () => ({
   setTrackerStatusAction: vi.fn(async () => ({ ok: true })),
   setTrackerNotesAction: vi.fn(async () => ({ ok: true })),
+  moveApplicationAction: vi.fn(async () => ({ ok: true })),
 }));
 
-import { setTrackerNotesAction, setTrackerStatusAction } from "@/app/tracker/actions";
+import { moveApplicationAction, setTrackerNotesAction, setTrackerStatusAction } from "@/app/tracker/actions";
 import Dashboard from "@/app/tracker/Dashboard";
 import TrackerView from "@/app/tracker/TrackerView";
 
@@ -21,6 +22,7 @@ const NASTY = '<img src=x onerror="window.__pwned=true"><b>bold</b><script>windo
 function app(overrides: Partial<TrackerApplication> = {}): TrackerApplication {
   return {
     id: "a1",
+    track: "INTERNSHIP",
     listingId: "l1",
     company: "Acme",
     role: "Software Engineer Intern",
@@ -90,6 +92,26 @@ describe("empty state", () => {
     render(<TrackerView apps={[]} view="list" nowIso={NOW} />);
     expect(screen.queryAllByTestId("tracker-row")).toHaveLength(0);
     expect(screen.getByTestId("tracker-list").textContent).toContain("No applications yet");
+  });
+});
+
+describe("moving a hand-typed application to the other side", () => {
+  const manual = app({ id: "m", listingId: null, company: "BAE Systems", role: "Entry Level Software Engineer" });
+
+  it.each(["kanban", "list"] as const)("is offered in the %s view for those only", async (view) => {
+    render(<TrackerView apps={[manual, app({ id: "linked" })]} view={view} nowIso={NOW} />);
+    const buttons = screen.getAllByRole("button", { name: "move to full-time" });
+    expect(buttons).toHaveLength(1);
+    await act(async () => void fireEvent.click(buttons[0]));
+    expect(moveApplicationAction).toHaveBeenLastCalledWith({ applicationId: "m", track: "FULL_TIME" });
+    expect(screen.getByRole("status").textContent).toContain("BAE Systems — Entry Level Software Engineer is under full-time now");
+  });
+
+  it("says why when it couldn't", async () => {
+    vi.mocked(moveApplicationAction).mockResolvedValueOnce({ ok: false, message: "no database" });
+    render(<TrackerView apps={[{ ...manual, track: "FULL_TIME" }]} view="kanban" nowIso={NOW} />);
+    await act(async () => void fireEvent.click(screen.getByRole("button", { name: "move to internships" })));
+    expect(screen.getByRole("alert").textContent).toContain("Could not move BAE Systems — Entry Level Software Engineer: no database");
   });
 });
 

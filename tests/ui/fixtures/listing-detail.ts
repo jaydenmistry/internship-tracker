@@ -6,6 +6,7 @@ import { prepareRows, type TableRow } from "@/app/listings/table-state";
 export function detailFixture(overrides: Partial<ListingDetail> = {}): ListingDetail {
   return {
     id: "l1",
+    track: "INTERNSHIP",
     company: "Acme",
     faangPlus: false,
     title: "Software Engineer Intern",
@@ -15,6 +16,7 @@ export function detailFixture(overrides: Partial<ListingDetail> = {}): ListingDe
     jobrightUrl: null,
     requisitionId: null,
     salary: null,
+    minYears: null,
     sponsorship: null,
     degrees: [],
     terms: ["Summer 2027"],
@@ -80,6 +82,8 @@ export function rowFixture(overrides: Partial<ListingRow> = {}): TableRow {
     jobrightUrl: null,
     score: 72,
     llmAdjustment: null,
+    payHourly: null,
+    minYears: null,
     postedAt: "2026-09-15T12:00:00.000Z",
     firstSeen: "2026-09-15T12:00:00.000Z",
     deadline: null,

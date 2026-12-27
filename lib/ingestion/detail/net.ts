@@ -4,7 +4,9 @@
  * - robots.txt honored for the host we ACTUALLY fetch (may differ from the
  *   listing host, e.g. greenhouse page → boards-api.greenhouse.io). Verdicts
  *   cached per host in ctx.robotsCache; a robots fetch error/404 → allowed.
- * - ≥ RATE_LIMIT_MS between requests to the same host, via injectable sleep.
+ * - ≥ RATE_LIMIT_MS between requests to the same site, via injectable sleep.
+ *   A site is a registrable domain, so every company on Workday counts as one:
+ *   the limit it enforces covers all of them together.
  * - 15s AbortSignal timeout and a real User-Agent on every request.
  */
 import * as cheerio from "cheerio";
@@ -23,11 +25,21 @@ export class UnsupportedUrlError extends Error {}
 export const RATE_LIMIT_MS = 1000;
 export const FETCH_TIMEOUT_MS = 15_000;
 
-/** Fallback last-fetch-per-host maps, one per run, keyed by the run's urlCache. */
+/** Suffixes under which each name is its own site: "x.co.uk", not "co.uk". */
+const TWO_PART_SUFFIX_RE = /\.(?:co|com|org|net|ac|gov|edu)\.[a-z]{2}$/;
+
+/** "nvidia.wd5.myworkdayjobs.com" and "ge.wd1.myworkdayjobs.com" → "myworkdayjobs.com". */
+export function siteOf(hostname: string): string {
+  const host = hostname.toLowerCase();
+  if (/^[\d.]+$|:/.test(host)) return host; // an address, not a name
+  return host.split(".").slice(TWO_PART_SUFFIX_RE.test(host) ? -3 : -2).join(".");
+}
+
+/** Fallback last-fetch-per-site maps, one per run, keyed by the run's urlCache. */
 const fallbackRateMaps = new WeakMap<object, Map<string, number>>();
 
 function rateMap(ctx: DetailContext): Map<string, number> {
-  if (ctx.lastFetchByHost) return ctx.lastFetchByHost;
+  if (ctx.lastFetchBySite) return ctx.lastFetchBySite;
   let m = fallbackRateMaps.get(ctx.urlCache);
   if (!m) {
     m = new Map();
@@ -38,16 +50,16 @@ function rateMap(ctx: DetailContext): Map<string, number> {
 
 async function rateLimitedFetch(target: URL, ctx: DetailContext): Promise<Response> {
   const nowMs = ctx.nowMs ?? Date.now;
-  const hosts = rateMap(ctx);
+  const sites = rateMap(ctx);
   // Reserve this request's slot before awaiting anything: the detail stage
-  // fetches several hosts at once, and two listings on different page hosts
-  // can share an API host (both Greenhouse hosts → boards-api). Reading the
-  // last time, sleeping, and only then writing would let both through
-  // together.
+  // fetches several sites at once, and two listings on different sites can
+  // share an API's. Reading the last time, sleeping, and only then writing
+  // would let both through together.
   const now = nowMs();
-  const last = hosts.get(target.hostname);
+  const site = siteOf(target.hostname);
+  const last = sites.get(site);
   const slot = last === undefined ? now : Math.max(now, last + RATE_LIMIT_MS);
-  hosts.set(target.hostname, slot);
+  sites.set(site, slot);
   if (slot > now) await ctx.sleep(slot - now);
   return ctx.fetch(target.toString(), {
     headers: { "User-Agent": ctx.userAgent },

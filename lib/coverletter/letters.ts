@@ -13,6 +13,7 @@ import { primaryLocation } from "@/lib/listings/location";
 import { loadNetworkingSettings } from "@/lib/networking/followups";
 import { draftModel } from "@/lib/networking/drafting";
 import { getActiveResume } from "@/lib/resume/store";
+import type { Track } from "@/lib/tracks";
 import {
   buildCoverLetterPrompt,
   parseCoverLetterOutput,
@@ -99,6 +100,7 @@ function view(l: {
 }
 
 interface Resolved {
+  track: Track;
   applicationId: string | null;
   listingId: string | null;
   company: string;
@@ -124,12 +126,14 @@ async function resolve(target: CoverLetterTarget): Promise<Resolved | null> {
       where: { id: target.listingId },
       select: {
         ...listingSelect,
+        track: true,
         application: { select: { id: true, coverLetter: { select: LETTER_SELECT } } },
       },
     });
     if (!listing) return null;
     const letter = listing.application?.coverLetter ?? null;
     return {
+      track: listing.track,
       applicationId: listing.application?.id ?? null,
       listingId: listing.id,
       company: listing.company.name,
@@ -144,6 +148,7 @@ async function resolve(target: CoverLetterTarget): Promise<Resolved | null> {
     where: { id: target.applicationId },
     select: {
       id: true,
+      track: true,
       companyName: true,
       roleTitle: true,
       location: true,
@@ -153,6 +158,7 @@ async function resolve(target: CoverLetterTarget): Promise<Resolved | null> {
   });
   if (!app) return null;
   return {
+    track: app.track,
     applicationId: app.id,
     listingId: app.listing?.id ?? null,
     company: app.listing?.company.name ?? app.companyName ?? "(unknown company)",
@@ -278,6 +284,7 @@ export async function generateCoverLetter(
   const draft = await withDraftSlot(
     async () => {
       const { system, prompt } = buildCoverLetterPrompt({
+        track: r.track,
         company: r.company,
         role: r.role,
         location: r.location,

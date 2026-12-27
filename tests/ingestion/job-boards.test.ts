@@ -7,9 +7,10 @@ import {
   isWantedInternship,
   normalizeBoardRecord,
   readFeed,
-  termsFromTitle,
+  trackOfPosting,
   type BoardRef,
 } from "@/lib/ingestion/boards/feeds";
+import { termsFromTitle } from "@/lib/ingestion/terms";
 import { createJobBoardsAdapter, type JobBoardsDeps } from "@/lib/ingestion/adapters/job-boards";
 import type { BoardCheck, WatchedBoard } from "@/lib/ingestion/boards/store";
 import { extractRequisitionId } from "@/lib/ingestion/normalize";
@@ -98,10 +99,29 @@ describe("which postings are kept", () => {
     expect(isWantedInternship("Forward Deployed Software Engineer - AUS Government")).toBe(false);
   });
 
+  it.each([
+    ["Software Engineer Intern (Summer 2027)", "INTERNSHIP"],
+    ["Software Engineer, New Grad", "FULL_TIME"],
+    // Says both: an internship.
+    ["Software Engineer, Intern / New Grad", "INTERNSHIP"],
+    // An internship for a term nobody asked for isn't a full-time role either.
+    ["Software Engineer Intern (Summer 2026)", null],
+    ["Senior Software Engineer", null],
+  ])("puts %s on the right side", (title, track) => {
+    expect(trackOfPosting(title)).toBe(track);
+  });
+
+  it("never files a posting the system itself calls an internship as full-time", () => {
+    expect(trackOfPosting("Associate Software Engineer, Summer 2026", true)).toBeNull();
+  });
+
   it("reads the term from a title", () => {
     expect(termsFromTitle("SWE Intern - Summer '27")).toEqual(["Summer 2027"]);
     expect(termsFromTitle("Intern (Autumn 2026)")).toEqual(["Fall 2026"]);
     expect(termsFromTitle("Software Engineer Intern")).toEqual([]);
+    expect(termsFromTitle("Intern, Fall ’27")).toEqual(["Fall 2027"]);
+    expect(termsFromTitle("Summer 10-Week Software Engineering Internship")).toEqual([]);
+    expect(termsFromTitle("Summer 24 Week Internship")).toEqual([]);
   });
 });
 
@@ -157,6 +177,22 @@ describe("feeds", () => {
     expect(listings[0].postingText!.length).toBeGreaterThan(500);
   });
 
+  it("keeps new-grad roles too, on the full-time side, and rebuilds them the same way", () => {
+    const job = (id: number, title: string) => ({ id, title, location: { name: "Atlanta, GA" }, content: "&lt;p&gt;Hi&lt;/p&gt;" });
+    const feed = readFeed(FIGMA, "Figma", {
+      jobs: [job(1, "Software Engineer, New Grad (2027)"), job(2, "Software Engineer Intern"), job(3, "Staff Engineer")],
+    });
+    expect(feed.counts).toEqual({ INTERNSHIP: 1, FULL_TIME: 1 });
+    const tracks = feed.kept.map((record) => {
+      const again = normalizeBoardRecord(JSON.parse(JSON.stringify(record)));
+      return again.ok ? [again.listing.title, again.listing.track] : again.error;
+    });
+    expect(tracks).toEqual([
+      ["Software Engineer, New Grad (2027)", "FULL_TIME"],
+      ["Software Engineer Intern", "INTERNSHIP"],
+    ]);
+  });
+
   it("every URL yields the job id, so the same role from another source merges by it", () => {
     for (const l of [
       ...listingsOf(FIGMA, "Figma", "greenhouse-figma"),
@@ -177,7 +213,7 @@ describe("feeds", () => {
 
   it("one malformed posting is skipped, not fatal", () => {
     const feed = readFeed(FIGMA, "Figma", { jobs: [{ title: "Software Engineer Intern" }, { nonsense: true }] });
-    expect(feed).toEqual({ total: 2, kept: [] });
+    expect(feed).toEqual({ total: 2, kept: [], counts: { INTERNSHIP: 0, FULL_TIME: 0 } });
   });
 });
 
@@ -237,8 +273,8 @@ describe("job-boards adapter", () => {
     expect(listings).toHaveLength(3 + 3 + 1);
     expect(recorded).toEqual(
       expect.arrayContaining([
-        { key: "greenhouse:figma", status: "ok", total: 5, kept: 3 },
-        { key: "ashby:ramp", status: "ok", total: 3, kept: 1 },
+        { key: "greenhouse:figma", status: "ok", total: 5, internships: 3, newGrad: 0 },
+        { key: "ashby:ramp", status: "ok", total: 3, internships: 1, newGrad: 0 },
         { key: "greenhouse:down", status: "http_503" },
         { key: "greenhouse:moved", status: "http_404" },
       ]),

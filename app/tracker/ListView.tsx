@@ -11,6 +11,7 @@ interface Props {
   apps: TrackerApplication[];
   nowMs: number;
   onStatus: (id: string, status: AppStatus) => void;
+  onMove: (app: TrackerApplication) => void;
   notes: NotesApi;
   emptyHint: React.ReactNode;
 }
@@ -24,7 +25,7 @@ const TD = "px-2 py-1 align-top";
  * table scrolls sideways with the company column pinned, rather than columns
  * collapsing over each other.
  */
-export default function ListView({ apps, nowMs, onStatus, notes, emptyHint }: Props) {
+export default function ListView({ apps, nowMs, onStatus, onMove, notes, emptyHint }: Props) {
   return (
     <div className="card overflow-x-auto">
       <table className="w-full min-w-[72rem] table-fixed border-collapse" data-testid="tracker-list">
@@ -77,7 +78,7 @@ export default function ListView({ apps, nowMs, onStatus, notes, emptyHint }: Pr
                       <ApplyLink app={app} className="min-w-0 truncate text-dim">
                         <span title={app.role}>{app.role}</span>
                       </ApplyLink>
-                      <Markers app={app} />
+                      <Markers app={app} onMove={onMove} />
                     </div>
                   </td>
                   <td className={`${TD} truncate text-dim`} title={app.location ?? undefined}>

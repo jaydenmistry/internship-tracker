@@ -1,14 +1,13 @@
 # Architecture
 
 How the internship tracker actually works, written from the code as it exists
-(through Phase 5). Where the original plan in `CLAUDE.md` describes something
+(through Phase 5 and the full-time side). Where the original plan in `CLAUDE.md` describes something
 that isn't built yet, or was built differently, this document says so — see
 [Plan vs. reality](#plan-vs-reality) first if you're orienting.
 
-**Deployment is written but has never run.** The container stack exists as
-files; no image has been built and the stack has never started. Read
-`docs/DEPLOYMENT.md` — which opens with that caveat and ends with a first-deploy
-checklist — before trusting anything in here about containers.
+**It is deployed.** App, worker, Postgres and the backup sidecar run on the
+hp-envy host, which rebuilds itself from `main`. `docs/DEPLOYMENT.md` was written
+before the first deploy, so its list of what is unverified is out of date.
 
 ---
 
@@ -16,23 +15,25 @@ checklist — before trusting anything in here about containers.
 
 One **cycle** (`lib/cycle.ts`, `runFullCycle`) runs the whole pipeline. It is
 triggered by the worker's cron schedule (`INGEST_CRON`, default 06:00 daily) or
-by `POST /refresh` on the worker's internal HTTP port — though nothing in the UI
-calls that endpoint yet (see [Plan vs. reality](#plan-vs-reality)).
+by `POST /refresh` on the worker's internal HTTP port, which is what "Refresh
+now" calls. One cycle covers both tracks, internships and full-time roles (see
+[Two tracks](#two-tracks)).
 
 ```mermaid
 flowchart LR
   subgraph ext["External sources"]
-    S1["Simplify<br/>.github/scripts/listings.json<br/>+ README 🔥 set"]
+    S1["Simplify, two lists<br/>internships · new grads<br/>.github/scripts/listings.json<br/>+ README 🔥 set"]
     S2["intern-list.com<br/>→ jobright.ai minisite<br/>(newest 50 per run)"]
+    S4["speedyapply<br/>new-grad table (USA)"]
     S3["Company job boards<br/>Greenhouse · Lever · Ashby feeds<br/>(watchlist: JobBoard, /boards)"]
     ATS["Posting pages<br/>Greenhouse · Lever · Ashby<br/>Workday · generic"]
   end
 
-  subgraph worker["worker process — worker/index.ts (node-cron)<br/>planned: worker container"]
+  subgraph worker["worker — worker/index.ts (node-cron)"]
     direction TB
     I["1 · Ingest<br/>adapters → Zod-validated<br/>NormalizedListing"]
     D["2 · Dedup + upsert<br/>per-source ListingSource<br/>merge guard → Listing"]
-    C["2b · Likely-closed pass<br/>only if every adapter healthy"]
+    C["2b · Likely-closed pass<br/>skips what a failed source listed"]
     P["3 · Provisional stage-1 score<br/>ruleScore + gateScore<br/>(no ranks)"]
     F["4 · Posting-detail fetch<br/>gateScore ≥ detailFetchMin<br/>new text ⇒ hash := null"]
     R["5 · Final stage-1 rescore<br/>+ recompute ranks"]
@@ -40,14 +41,15 @@ flowchart LR
     I --> D --> C --> P --> F --> R --> L
   end
 
-  DB[("Postgres<br/>local: prisma dev<br/>planned: postgres container")]
+  DB[("Postgres")]
 
-  subgraph app["Next.js app — app/<br/>planned: app container"]
+  subgraph app["Next.js app — app/"]
     UI["Listings table · detail panel<br/>Tracker · Import · CSV export"]
   end
 
   S1 --> I
   S2 --> I
+  S4 --> I
   S3 --> I
   ATS --> F
   D --> DB
@@ -59,12 +61,10 @@ flowchart LR
   DB <--> UI
 ```
 
-**The containers are defined but unbuilt.** `Dockerfile` and
-`deploy/compose.tracker.yml` describe app, worker, postgres and a backup sidecar, and
-none of them has ever been built or started — there is no container runtime on
-the development machine. Today everything runs as local processes: `npm run dev`
-(app), `npm run worker` (worker), and `npx prisma dev` (Postgres). The subgraph
-labels show where each stage runs now and which container it is destined for.
+**In production** each box is a container from `deploy/compose.tracker.yml`; app
+and worker share one image (`Dockerfile`) and differ by command. **In
+development** they are local processes: `npm run dev` (app), `npm run worker`
+(worker), and `npx prisma dev` (Postgres).
 
 The schema and the scoring pipeline *have* been exercised against a real
 PostgreSQL 17 server (not the `prisma dev` proxy): `prisma migrate deploy`
@@ -82,6 +82,66 @@ text. The provisional pass gates on **`gateScore`**, which is the same weighted
 score with tech fit *excluded from the denominator*. Gating on the displayed
 score deadlocked the pipeline: no text → tech fit 0 → below the gate → never
 fetched → no text. At one point only 22 of ~2,860 listings had ever been fetched.
+
+### Fetching posting pages
+
+- **Order:** never-fetched listings first, then best `gateScore`. A run stops at
+  `DETAIL_MAX_PER_RUN`, so the order decides who waits for the next one. No site
+  gets more than half of a run.
+- **One queue per site, not per hostname** (`siteOf` in
+  `lib/ingestion/detail/net.ts`): every Workday customer has its own subdomain
+  but they are one service, and hundreds of them at once got nearly all of the
+  requests refused. Each site is asked once a second, eight sites at a time.
+- **A site that refuses three times in a row is left alone for the run**
+  (`MAX_REFUSALS`). What wasn't asked for isn't marked as tried, so the next run
+  picks it up. A large batch of Workday postings fills in over several runs.
+
+---
+
+## Two tracks
+
+Every listing and every application is on one **track**: `INTERNSHIP` or
+`FULL_TIME` (`lib/tracks.ts`). The switch in the sidebar (or `m`) picks which one
+is on screen; the choice is the `app.track` setting, so phone and laptop agree.
+The table, tracker and dashboard show that side, and an imported or hand-typed
+application lands on it unless its row says otherwise. Alerts cover both sides,
+each with its own minimums. The CSV export holds both, with a Track column.
+Contacts, the weekly goal, streaks, achievements and the heatmap are shared.
+
+- **A listing's track is set once, when it's created** (`trackOf`): what the
+  title says beats the list it came from, since internship lists carry the odd
+  new-grad role and the other way round. Ingestion never changes it later, so
+  scores, saved flags and applications can't jump sides.
+  Rows that were already new-grad roles when tracks arrived were moved once, by
+  the migration. An application typed in by hand can be moved from its card on
+  the tracker; one tied to a listing is always on the listing's side.
+- **The switch goes by the page, not by the layout** (`components/track-on-screen.ts`):
+  Next keeps a layout, and the switch in it, across navigations, so a side
+  picked on another device would leave the two disagreeing. A page that belongs
+  to one side renders `<TrackOnScreen>`.
+- **Dedup compares within a track.** The same company, title and city can be an
+  internship and a new-grad role. The one exception is a shared requisition id:
+  that is one posting whichever list says what.
+- **Each track has its own scoring settings, prompt and ranks.** In
+  `config/scoring.json` the top level is shared and `tracks.FULL_TIME` holds only
+  what differs: objects merge key by key, a list or value replaces the shared
+  one, and `null` removes it. `loadScoringConfig()` returns both, checked by the
+  same schema.
+- What differs for full-time: an `experience` component (below), yearly pay on
+  its own scale, a source saying a master's or PhD is needed rules the role out
+  (the bachelor's is all the user holds when a 2027 role starts; Claude catches
+  the ones only the text says), so do senior and level II+ titles,
+  remote work abroad isn't exempt from the country rule, Claude reads from a rule
+  score of 50, and `llm.candidate` describes a new graduate.
+- **Years of experience** (`lib/scoring/experience.ts`) are read from the
+  posting: the lowest the requirements accept, leaving out preferred
+  qualifications, alternatives to a degree, higher levels in the same posting and
+  the company's own age. 0–1 years earns everything, 2 a little, 3 or more rules
+  the role out, and saying nothing earns the middle.
+- **Claude calls alternate between the tracks**, best rule score first in each,
+  so neither starves the other under the per-run cap.
+- **Full-time alerts are off until turned on** at `/alerts`, with their own
+  minimum scores. A saved full-time role still gets its closing-soon alert.
 
 ---
 
@@ -109,6 +169,7 @@ erDiagram
     int sweTier
   }
   Listing {
+    enum track "set once, at creation"
     string dedupKey "indexed, NOT unique"
     boolean likelyClosed
     boolean saved
@@ -123,6 +184,8 @@ erDiagram
     int previousRank
     int previousScore
     boolean scoreMoved
+    int minYears
+    float payHourly
     json mergedFrom
     string detailFetchStatus
   }
@@ -139,6 +202,7 @@ erDiagram
     string rationale
   }
   Application {
+    enum track
     string listingId "optional, unique"
     enum status
     string notes
@@ -222,14 +286,24 @@ plain string with no foreign key.
 
 **Listing** — one canonical row per deduped job posting.
 - **Never deleted.** A listing absent from every source is flagged
-  `likelyClosed`. That flag is only set when *every* adapter reported success
-  and there were zero per-item ingest failures, so a source outage or an ingest
-  bug can't mass-close the catalog.
+  `likelyClosed`. A source that failed, or whose items didn't all save, says
+  nothing about what it no longer lists: listings it carries stay open, and the
+  pass still closes what the healthy sources dropped (`markLikelyClosed`).
+- **A posting that's already closed the first time it's seen isn't added.** The
+  Simplify files keep years of closed roles.
+- `countries` comes from the location text (`lib/ingestion/countries.ts`): a US
+  state wins ("Malta, NY"), a place it can't name stays unknown rather than
+  becoming the US, and each ingest corrects what an older version got wrong.
+  Scoring rules out a role only when every country it names is abroad.
+- `minYears` and `payHourly` are what the last scoring pass read from the
+  posting, kept so the table can show and sort them.
 - `dedupKey` (`normalized company | normalized title | location bucket`) is
   **indexed but not unique** — distinct requisitions legitimately share it.
 - **Merge guard:** two records whose requisition id, or same-host canonical URL
   *including its query string*, differ are never merged, whatever the fuzzy
-  title score says. Multiple surviving candidates means *create*, not guess.
+  title score says. Nor are two records of one source, unless their links share a
+  job number (iCIMS and Jibe pages of the same job): a list that carries both is
+  saying they are different jobs. Multiple surviving candidates means *create*, not guess.
   Every merge is recorded in `mergedFrom`, and a bad one can be split back apart
   from the detail panel (`lib/ingestion/split.ts`).
 - `url` is the apply link and is set at creation, with one exception: a
@@ -245,8 +319,8 @@ plain string with no foreign key.
 - The scoring snapshot (`ruleScore`, `gateScore`, `finalScore`,
   `scoreBreakdown`, `disqualified`, `disqualifyReasons`) is rewritten by every
   stage-1 pass. A disqualified listing keeps its full breakdown but scores 0.
-- `rank` is assigned at the end of each final scoring pass; null when
-  disqualified. `previousRank` / `rankChangedAt` change **only** when rank
+- `rank` is assigned at the end of each final scoring pass, within the
+  listing's track; null when disqualified. `previousRank` / `rankChangedAt` change **only** when rank
   actually changes, so "moved yesterday" stays true through later no-op runs.
 - `scoreMoved` records whether the listing's **own** `finalScore` changed in the
   run that last moved its rank; it is written in the same statement as
@@ -280,14 +354,18 @@ plain string with no foreign key.
   `ats:slug:jobId`. Their URL is the ATS's own posting URL (never Greenhouse's
   `absolute_url`, which often points at the company site without the id), so
   `extractRequisitionId` yields the job id and the same role from Simplify
-  **merges by requisition id** instead of appearing twice.
+  **merges by requisition id** instead of appearing twice. That holds across
+  spellings of the company too (`findOnBoard`): one posting on one board is one
+  role, whatever each list calls the employer.
+- Internships are kept unless they name a term outside `terms.ts`. Full-time
+  roles are kept only when the title is software *and* says new grad
+  (`lib/ingestion/new-grad.ts`), since a big board lists hundreds of others.
 - **A failed board is not a closed board.** The adapter reports a failed or
   unchecked board's `ats:slug:` prefix as `unverified`, and the pipeline bumps
   those rows' `lastSeen`, so the likely-closed pass leaves them alone. Muted
   and paused boards are reported the same way. A board that answered 404 (it no
   longer exists) gets no such cover: its postings close. Only a run in which
-  every board failed fails the adapter, which in turn holds back the
-  likely-closed pass for every source.
+  every board failed fails the adapter.
 - `consecutiveFailures` ≥ `PAUSE_AFTER_FAILURES` (5) pauses the board until
   retried on `/boards`; a successful check resets it.
 - A listing first found on a board is created with `atsKind`,
@@ -298,7 +376,11 @@ plain string with no foreign key.
 **IngestRun** — one row per adapter per cycle.
 - The raw payload is persisted **before parsing** (adapters call
   `ctx.saveRaw`), so a parser crash still leaves the payload to debug.
-- An identical consecutive payload stores only `rawSha256` (`rawGz` null).
+- A payload identical to the last one kept stores only `rawSha256` (`rawGz`
+  null), and so does a run within six hours of another that kept its payload and
+  ended the same way (`dropRepeatPayload`). Runs are hourly and the files barely
+  change between them: a month of every copy was 93% of the database, and of each
+  backup.
 - Payloads older than `RAW_RETENTION_DAYS` have `rawGz` nulled; the row stays.
 
 **LlmAssessment** — the stage-2 cache.
@@ -351,8 +433,8 @@ plain string with no foreign key.
 **Setting** — key/value JSON for UI-editable config. Holds the alert thresholds
 edited at `/alerts`, the networking settings, the cover-letter letterhead
 (`coverletter.profile`) and PDF fonts (`coverletter.fonts`), and the listings table's saved
-views (`listings.views`: name + URL query, one optionally the default for a
-bare `/`). Zod-validated on read with defaults when absent or malformed.
+views (`listings.views`: name + URL query + track, one per track optionally the
+default for a bare `/`), and which track is showing (`app.track`). Zod-validated on read with defaults when absent or malformed.
 Scoring weights live in `config/scoring.json` and never here.
 
 **AlertLog** — alert de-duplication (`dedupeKey` unique, and `channel` is part
@@ -565,7 +647,8 @@ default tier in place and is tried again next run.
 **Re-reading.** A new model, prompt or candidate doesn't touch saved
 assessments. `POST /reread` on the worker writes the `scoring.reread` setting,
 with the `promptKey` it is for, and starts a scoring pass with no call cap. While
-the setting exists and its key is still the current one, every scoring run
+the setting exists and its key is still the current one (it covers both tracks'
+prompts, so changing either makes a new one), every scoring run
 replaces out-of-date assessments (and company ratings) after its new postings,
 highest rule score first. The run that has tried them all deletes it. An old
 assessment stays in use until its replacement is saved, so a re-read cut short by
@@ -687,6 +770,10 @@ run. Any content change rescores the whole catalog on the next run.
 - `companyTier` (points per tier), `location`, `freshness` (half-life),
   `deadlineUrgency` (window), `pay` (the hourly rates that earn nothing and
   everything).
+- `experience` — full-time only, under `tracks`: what each number of years earns
+  and from how many the role is ruled out.
+- `tracks.FULL_TIME` — what differs for full-time roles, laid over everything
+  else here (see [Two tracks](#two-tracks)).
 - `disqualifiers` — advanced degrees (a posting that accepts a bachelor's or,
   through `mastersPatterns`, a master's is exempt), title level (PhD, MBA and
   new-grad roles, read from the title alone so a `["Bachelor's"]` degree tag
@@ -726,10 +813,10 @@ that are read on every call. `.env.example` documents them all.
 | `RAW_RETENTION_DAYS` | worker | Raw payload retention |
 | `DETAIL_REFETCH_DAYS` | worker | Re-fetch posting pages after N days |
 | `DETAIL_MAX_PER_RUN` | worker | Posting fetches per cycle (default 1500) |
-| `DETAIL_CONCURRENCY` | worker | Sites fetched at once (default 8); each site stays sequential and rate-limited |
+| `DETAIL_CONCURRENCY` | worker | Sites fetched at once (default 8); each site, subdomains included, stays sequential and rate-limited |
 | `SCORING_CONFIG_PATH` | worker, app | Location of `scoring.json` |
 | `LLM_MAX_CALLS_PER_RUN` | worker | Claude call cap (malformed ⇒ default, never "no cap") |
-| `LLM_MAX_CANDIDATES_PER_RUN` | worker | Bounds the stage-2 candidate query |
+| `LLM_MAX_CANDIDATES_PER_RUN` | worker | Bounds the stage-2 candidate query, for each track |
 | `RESCORE_MAX_AGE_HOURS` | worker | Max-age reclaim window |
 | `DIGEST_CRON` | worker | Daily-digest schedule |
 | `CLOSING_SOON_CRON` | worker | Closing-soon schedule |
@@ -755,9 +842,10 @@ and builds the resume vocabulary from the config.
 
 ```
 app/                       Next.js App Router (auth: proxy.ts + requireSession())
-  page.tsx                 / — the listings table
+  page.tsx                 / — the listings table, for the track that's showing
+  actions.ts               setTrackAction — the switch between tracks
   listings/                table, toolbar + the Filters menu, saved views, detail panel, context menu, their actions;
-                           table-layout.ts = column order/widths/visibility + toolbar items (cookie `listings-layout`)
+                           table-layout.ts = column order/widths/visibility + toolbar items, per track (cookies)
   tracker/                 /tracker — kanban/list + minimal dashboard
   import/                  /import — paste/CSV import with match review
   resume/                  /resume — PDF upload; text extracted once, at upload
@@ -771,20 +859,25 @@ app/                       Next.js App Router (auth: proxy.ts + requireSession()
                            settings/ letterhead + signature
   api/applications/export/ GET → applications CSV (round-trips via /import)
   layout.tsx, globals.css  shell (sidebar nav), light + dark theme tokens, type scale (Tailwind v4, CSS config)
-components/                small shared UI primitives; Toast (action buttons), CountUp, GoalRing (weekly goal, sidebar)
+components/                small shared UI primitives; TrackSwitch + track-on-screen, Toast (action buttons), CountUp, GoalRing (weekly goal, sidebar)
   celebrate/               the celebrations: engine.ts = one canvas overlay + rAF loop (confetti,
                            fireworks, ripples, glyphs), sound.ts = Web Audio synth (cookie `sound`,
                            on by default), index.ts = what each moment looks and sounds like
 lib/
   db.ts                    Prisma client; passes ?schema= to the adapter
   cycle.ts                 one full refresh, stages in order
+  tracks.ts                pure: the two tracks, and which one a title belongs on
+  track-setting.ts         which track is showing (Setting `app.track`)
   ingestion/
-    adapters/              simplify, intern-list, job-boards, registry, NormalizedListing contract
+    adapters/              simplify (internships + new grads), intern-list, speedyapply, job-boards,
+                           registry, NormalizedListing contract
     boards/                feeds.ts (pure: board-from-URL, the three feed shapes, which
                            postings are kept) + store.ts (the JobBoard watchlist)
     detail/                posting-page fetchers (Greenhouse, Lever, Ashby, Workday, Oracle Cloud,
                            Workable, generic) + robots/rate-limit/SSRF guard
     terms.ts               the internship terms that are kept
+    new-grad.ts            pure: is this title software, and is it for new grads
+    countries.ts           pure: location text → country codes
     normalize.ts           company/title/location normalization, dedupKey, req ids
     dedupe.ts              merge decision + hard guard
     pipeline.ts            ingest, upsert, likely-closed, detail stage, pruning
@@ -796,6 +889,7 @@ lib/
     config.ts              loads + validates + hashes scoring.json
     engine.ts              pure stage-1 scorer + disqualifiers; SCORING_ENGINE_VERSION
     pay.ts                 pure: pay as dollars per hour, from a field or posting text
+    experience.ts          pure: the years of experience a posting asks for
     company.ts             Claude's 1–5 rating of each company, and saving it
     llm.ts                 stage-2 Claude call (plain JSON, Zod-checked, clamped)
     rescore.ts             persistence: ratings, stage 1, stage 2, re-read, ranks
@@ -843,9 +937,9 @@ What `CLAUDE.md`'s original plan describes, against what exists after Phase 3:
 
 | Planned | Actual |
 |---|---|
-| Docker containers: app, worker, postgres | Written as services to append to the hp-envy host stack (`deploy/compose.tracker.yml`), **never built or run** — there is no container runtime on the development machine. One image serves both app and worker, differing only by command. Every stage, `COPY --from`, healthcheck and Traefik label is reasoned about, not observed. `docs/DEPLOYMENT.md` lists each unverified assumption. |
-| OIDC auth via `proxy.ts` | Built differently: **Authelia forward-auth**, not an OIDC client. The plan assumed the app would run its own OIDC flow; it instead trusts the `Remote-*` headers a Traefik middleware forwards, which needs no client registration and no change to Authelia's `configuration.yml`. The trade is that the app's security now depends on network isolation — `tracker-app` is off the shared `apps_net` so only Traefik can reach it. Both directions are unit-tested and the gate was probed against a production build; a live Authelia has never been wired up. |
-| `scripts/backup.sh` | Written, plus `scripts/restore.sh` and a `backup` sidecar in compose (`pg_dump` on a schedule, retention by age with a minimum-kept floor, dumps verified with `pg_restore --list` before being renamed into place). **Never executed** — no container runtime here. Restore procedure is in `docs/DEPLOYMENT.md`. |
+| Docker containers: app, worker, postgres | Running on the hp-envy host as services in its stack (`deploy/compose.tracker.yml`). One image serves both app and worker, differing only by command. A systemd timer there deploys new commits on `main`. |
+| OIDC auth via `proxy.ts` | Built differently: **Authelia forward-auth**, not an OIDC client. The plan assumed the app would run its own OIDC flow; it instead trusts the `Remote-*` headers a Traefik middleware forwards, which needs no client registration and no change to Authelia's `configuration.yml`. The trade is that the app's security now depends on network isolation — `tracker-app` is off the shared `apps_net` so only Traefik can reach it. Both directions are unit-tested, the gate was probed against a production build, and the live app redirects anyone who isn't signed in. |
+| `scripts/backup.sh` | Written, plus `scripts/restore.sh` and a `backup` sidecar in compose (`pg_dump` on a schedule, retention by age with a minimum-kept floor, dumps verified with `pg_restore --list` before being renamed into place). Runs daily on hp-envy and before every deploy. Restore procedure is in `docs/DEPLOYMENT.md`. |
 | `lib/alerts/`, Discord + SMTP | Built. **Discord has now delivered real messages** against a live webhook: the send succeeded, `AlertLog` recorded it, and an immediate repeat reported the listing as already sent rather than re-sending it. **SMTP is still unexercised** — no real server has ever been contacted. |
 | Resume PDF upload | Built. Upload, extraction and the matched panel state were driven end to end through the real Server Action over real multipart. |
 | "Refresh now" button → worker `/refresh` | Built: a toolbar button whose Server Action POSTs `WORKER_URL/refresh`, polls `/healthz`, reloads the table and reports the new-listing count. Exercised against a stand-in worker in development; **the real app→worker hop over `tracker_net` has not run**. |
@@ -854,7 +948,8 @@ What `CLAUDE.md`'s original plan describes, against what exists after Phase 3:
 | Detail fetch gated on the score | Gated on **`gateScore`** (tech fit excluded) — the plain score deadlocked. |
 | Rank derived for display | **Persisted** on Listing, with movement history. The ↑/↓ indicator is shown only when the listing's own score moved (`scoreMoved`) — 88% of ranked rows carried a cascade move, which told the reader nothing. |
 | Stage 2 adjusts scores | It never ran: the structured-output schema sent `minimum`/`maximum` on an integer, which the Messages API rejects with a 400, so **every** stage-2 call failed while the mocked tests stayed green. Fixed. Since December 2026 it runs on the Claude subscription instead of an API key. |
-| Two curated sources | Plus a third: every company job board on Greenhouse, Lever and Ashby that any listing has linked to, read through its public feed (`lib/ingestion/adapters/job-boards.ts`). Run live against six real boards (Figma, Cloudflare, Palantir, Ramp, Notion and a nonexistent one) in development; **not yet run inside the deployed worker**. Workday and SmartRecruiters feeds are not read. |
+| Two curated sources | Plus every company job board on Greenhouse, Lever and Ashby that any listing has linked to, read through its public feed (`lib/ingestion/adapters/job-boards.ts`; about 400 of them before the full-time side doubled that), and two new-grad lists: Simplify's and speedyapply's. Workday and SmartRecruiters feeds are not read. |
+| Internships only | Full-time roles too, as a second track (see [Two tracks](#two-tracks)). |
 | intern-list HTML scrape | Parses the embedded jobright.ai minisite's `__NEXT_DATA__`; gets only the newest 50 per run because deeper pages need jobright's robots-disallowed `/api`. |
 | Separate test database | Separate test **schema** (see the `prisma dev` trap). |
 | Prisma (unspecified version) | Prisma 7 with the `@prisma/adapter-pg` driver adapter. |

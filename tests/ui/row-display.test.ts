@@ -47,7 +47,7 @@ describe("rank movement indicator", () => {
 
 describe("disqualified badge", () => {
   const DEGREE = "requires PhD";
-  const AUTH = "Canada/UK/EU work authorization";
+  const AUTH = "outside the US";
 
   it("names a single reason in full", () => {
     expect(dqBadge([DEGREE])).toEqual({ text: `dq: ${DEGREE}`, title: `Disqualified — ${DEGREE}` });

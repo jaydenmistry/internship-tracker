@@ -8,7 +8,7 @@
  * Listing.mergedFrom, but a hidden listing is invisible).
  */
 
-import { canonicalizeUrl, titleSimilarity } from "./normalize";
+import { canonicalizeUrl, isJobrightUrl, titleSimilarity } from "./normalize";
 
 export interface MergeCandidate {
   id: string;
@@ -16,9 +16,12 @@ export interface MergeCandidate {
   requisitionId: string | null;
   dedupKey: string;
   normalizedTitle: string;
+  /** Every source record already in this listing. */
+  links?: { source: string; url: string }[];
 }
 
 export interface MergeInput {
+  source?: string;
   url: string;
   requisitionId: string | null;
   dedupKey: string;
@@ -44,10 +47,26 @@ export const DEFAULT_FUZZY_THRESHOLD = 0.87;
 function canonicalHostPath(url: string): { host: string; path: string } | null {
   try {
     const u = new URL(canonicalizeUrl(url));
-    return { host: u.host, path: `${u.pathname}${u.search}` };
+    return { host: u.host.replace(/^www\./, ""), path: `${u.pathname}${u.search}` };
   } catch {
     return null;
   }
+}
+
+/** The numbers in a link that could be a job's id: four digits or more, and not a year. */
+const numbersIn = (url: string): string[] => (url.match(/\d{4,}/g) ?? []).filter((n) => !/^20\d\d$/.test(n));
+
+/**
+ * Whether two links from ONE source could still be one job. A list that carries
+ * a job twice links it through two of the employer's sites ("careers-x.icims.com/jobs/1631",
+ * "x.jibeapply.com/jobs/1631"), so the same number turns up in both. Otherwise the
+ * list itself is saying they are two jobs. jobright's own links say nothing.
+ */
+function couldBeOneJob(a: string, b: string): boolean {
+  if (isJobrightUrl(a) || isJobrightUrl(b)) return true;
+  const [x, y] = [canonicalizeUrl(a), canonicalizeUrl(b)];
+  const inX = new Set(numbersIn(x));
+  return x === y || numbersIn(y).some((n) => inX.has(n));
 }
 
 /**
@@ -61,7 +80,8 @@ function canonicalHostPath(url: string): { host: string; path: string } | null {
  * 3. HARD GUARD — drop any in-play candidate with comparable, DIFFERING
  *    identity: both req ids non-null and different, or canonical URLs on the
  *    same host with different paths. Different hosts with no shared req id are
- *    INCONCLUSIVE (aggregator vs ATS), not differing — those stay in play.
+ *    INCONCLUSIVE (aggregator vs ATS), not differing — those stay in play,
+ *    unless the incoming record's own source already has a different job there.
  * 4. Exactly one survivor → merge. Zero → create. More than one → create
  *    (ambiguous: e.g. one aggregator row matching three same-title
  *    requisitions — never guess).
@@ -126,6 +146,11 @@ export function decideMerge(
       dropped.push(
         `${candidate.id}: same host ${incomingHostPath.host}, differing URLs (${incomingHostPath.path} vs ${candidateHostPath.path})`,
       );
+      continue;
+    }
+    const sibling = candidate.links?.find((l) => l.source === incoming.source && !couldBeOneJob(l.url, incoming.url));
+    if (sibling) {
+      dropped.push(`${candidate.id}: ${incoming.source} lists another job there (${sibling.url})`);
       continue;
     }
     survivors.push(entry);

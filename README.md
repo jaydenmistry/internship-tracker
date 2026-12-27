@@ -1,6 +1,6 @@
 # Internship Tracker
 
-A self-hosted web app that collects software engineering internship postings from public sources, removes duplicates, ranks every listing 0–100 against my own profile, and tracks each application from the first look to an offer.
+A self-hosted web app that collects software engineering internship and new-grad postings from public sources, removes duplicates, ranks every listing 0–100 against my own profile, and tracks each application from the first look to an offer.
 
 I built it for my own Summer 2027 search. It runs on my home server as two containers, a Next.js web app and a scheduled background worker, behind Traefik and Authelia.
 
@@ -18,7 +18,8 @@ The app finds, ranks and organizes. It never applies to jobs, fills in forms, se
 
 ## What it does
 
-- **Ingestion.** Every day the worker pulls new postings from the [SimplifyJobs](https://github.com/SimplifyJobs/Summer2027-Internships) feed, intern-list.com, and the public job boards of every company it has seen on Greenhouse, Lever or Ashby. It removes duplicates and fetches the full posting from the company's applicant tracking system for the listings that look promising.
+- **Two searches in one app.** One switch flips the table and the tracker between internships and full-time new-grad roles. Each side has its own scoring rules and alert settings, and contacts and my resume are shared.
+- **Ingestion.** Every day the worker pulls new postings from SimplifyJobs' [internship](https://github.com/SimplifyJobs/Summer2027-Internships) and [new-grad](https://github.com/SimplifyJobs/New-Grad-Positions) lists, intern-list.com, [speedyapply](https://github.com/speedyapply/2027-SWE-College-Jobs)'s new-grad list, and the public job boards of every company it has seen on Greenhouse, Lever or Ashby. It removes duplicates and fetches the full posting from the company's applicant tracking system for the listings that look promising.
 - **Ranking.** Each listing gets a 0–100 score from a rule-based engine that weighs skills, role, company, pay, location and dates, with an optional Claude pass that reads the posting and adjusts the score by at most ±15. Every score comes with a full breakdown of where its points came from.
 - **Application tracking.** A kanban board and list view, status history, notes, bulk CSV import and export, a dashboard, and a heatmap of the year.
 - **Resume matching and cover letters.** Shows which keywords from a posting my resume covers and which it misses, and drafts a cover letter from the posting and my resume that I edit before exporting it as a PDF or Word file.
@@ -33,8 +34,8 @@ The app finds, ranks and organizes. It never applies to jobs, fills in forms, se
 ```mermaid
 flowchart LR
   subgraph sources["Sources"]
-    S1["SimplifyJobs feed"]
-    S2["intern-list.com"]
+    S1["SimplifyJobs feeds<br/>internships · new grads"]
+    S2["intern-list.com · speedyapply"]
     S3["Company job boards<br/>Greenhouse · Lever · Ashby"]
     ATS["Posting pages<br/>Greenhouse · Lever · Ashby · Workday"]
   end
@@ -64,11 +65,13 @@ Each refresh runs as one ordered cycle in [`lib/cycle.ts`](lib/cycle.ts). The fu
 
 These are the choices that shaped the project and the reasoning behind each one.
 
-**A cheap score decides what's worth fetching.** Most sources only give a title, company and location, with no description. Fetching every posting page would mean thousands of requests a day, so the cycle scores everything first on what it already has, then fetches full postings only for listings above a threshold, then scores again with the full text. Fetching is rate-limited per host and follows `robots.txt`.
+**A cheap score decides what's worth fetching.** Most sources only give a title, company and location, with no description. Fetching every posting page would mean thousands of requests a day, so the cycle scores everything first on what it already has, then fetches full postings only for listings above a threshold, then scores again with the full text. Fetching is rate-limited per site and follows `robots.txt`.
 
 **Dedup would rather miss a duplicate than make a wrong merge.** A missed duplicate costs me a second look at the same role. A wrong merge hides a real role completely, which is much worse. So listings match on a normalized company, title and location key, then by fuzzy title within the same company, but two postings with different requisition IDs or URLs are never merged. I found this out the hard way when three different roles at one company got merged because their job IDs were in the URL's query string instead of its path. Every merge is recorded and can be undone from the UI.
 
 **Scoring is deterministic first and AI second.** The rule-based stage reads its weights from [`config/scoring.json`](config/scoring.json), so I can tune the ranking without touching code or restarting anything, and the same input always gets the same score. The Claude stage is optional and capped at ±15 points, so it can refine a ranking but never override it. It runs on my own Claude plan, caches each result against a hash of the posting text, and is skipped entirely for listings with no text, so it never spends a call on a job title alone. Claude also rates each company once for how good it is for an early-career engineer, which the rule-based stage uses as an input.
+
+**Two kinds of job, one set of rules with exceptions.** Internships and full-time roles share one catalog and one engine. The full-time side only lists what's different about it, like ruling out jobs that want three years of experience, so tuning a skill or a location once changes both.
 
 **Sources are pluggable adapters.** Each source is one file that returns listings validated with Zod. Adding a source means one adapter and one registry entry, with no database migration, and one source failing never stops the others.
 
@@ -90,7 +93,7 @@ So AI saved me a lot of typing, but it's a tool, not the author. I'd rather unde
 
 ## Testing
 
-The project has over 1,300 [Vitest](https://vitest.dev) tests, covering:
+The project has over 1,700 [Vitest](https://vitest.dev) tests, covering:
 
 - source parsers, run against real captured payloads in [`tests/fixtures/`](tests/fixtures/);
 - deduplication, scoring, follow-up scheduling, alerts and CSV import;

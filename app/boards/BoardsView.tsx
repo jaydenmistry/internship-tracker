@@ -77,6 +77,7 @@ export default function BoardsView({ boards, pauseAfter }: { boards: BoardRow[];
   const problems = boards.filter(hasProblem);
   const paused = boards.filter((b) => b.paused).length;
   const internships = watching.reduce((n, b) => n + (b.lastInternCount ?? 0), 0);
+  const newGrad = watching.reduce((n, b) => n + (b.lastNewGradCount ?? 0), 0);
   const counts: Record<Filter, number> = {
     all: boards.length,
     watching: watching.length,
@@ -116,7 +117,9 @@ export default function BoardsView({ boards, pauseAfter }: { boards: BoardRow[];
         <span className="font-semibold text-ink tabular-nums">{watching.length}</span> board
         {watching.length === 1 ? "" : "s"} watched ·{" "}
         <span className="font-semibold text-ink tabular-nums">{internships}</span> internship
-        {internships === 1 ? "" : "s"} on their last check
+        {internships === 1 ? "" : "s"} and{" "}
+        <span className="font-semibold text-ink tabular-nums">{newGrad}</span> new-grad role
+        {newGrad === 1 ? "" : "s"} on their last check
         {problems.length > 0 && (
           <>
             {" "}
@@ -222,6 +225,8 @@ export default function BoardsView({ boards, pauseAfter }: { boards: BoardRow[];
                 <th className="px-4 py-2 font-medium">Company</th>
                 <th className="px-3 py-2 font-medium">Last check</th>
                 <th className="px-3 py-2 text-right font-medium">Internships</th>
+                <th className="px-3 py-2 text-right font-medium">New grad</th>
+                <th className="px-3 py-2 text-right font-medium">All jobs</th>
                 <th className="px-3 py-2 text-right font-medium">Found</th>
                 <th className="px-4 py-2">
                   <span className="sr-only">Actions</span>
@@ -257,16 +262,11 @@ export default function BoardsView({ boards, pauseAfter }: { boards: BoardRow[];
                       </span>
                     )}
                   </td>
-                  <td className="px-3 py-2 text-right tabular-nums">
-                    {b.lastInternCount === null ? (
-                      <span className="text-faint">–</span>
-                    ) : (
-                      <>
-                        <span className="text-ink">{b.lastInternCount}</span>
-                        <span className="text-faint"> of {b.lastJobCount}</span>
-                      </>
-                    )}
-                  </td>
+                  {[b.lastInternCount, b.lastNewGradCount, b.lastJobCount].map((count, i) => (
+                    <td key={i} className={`px-3 py-2 text-right tabular-nums ${count && i < 2 ? "text-ink" : "text-faint"}`}>
+                      {count ?? "–"}
+                    </td>
+                  ))}
                   <td className="px-3 py-2 text-right tabular-nums">{b.listingsFound}</td>
                   <td className="px-4 py-2 text-right whitespace-nowrap">
                     {b.paused && !b.muted && (

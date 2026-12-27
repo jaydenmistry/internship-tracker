@@ -25,7 +25,7 @@ function makeCtx(handler: (url: string) => Response): { ctx: DetailContext; urls
       robotsCache: new Map(),
       urlCache: new Map(),
       nowMs: () => 0,
-      lastFetchByHost: new Map(),
+      lastFetchBySite: new Map(),
     },
   };
 }

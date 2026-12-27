@@ -522,7 +522,8 @@ input[type="radio"] {
   .lt-body {
     min-width: 0;
   }
-  .lt-grid > :is([data-col="location"], [data-col="age"], [data-col="deadline"], [data-col="status"], [data-col="source"]) {
+  /* Only the core columns (table-layout.ts) have room. */
+  .lt-grid > [data-col]:not([data-col="rank"], [data-col="score"], [data-col="company"], [data-col="role"]) {
     display: none;
   }
   .lt-resize {
@@ -742,6 +743,15 @@ input[type="radio"] {
   .fm-pop[data-pane="detail"] .fm-list {
     display: none;
   }
+}
+
+/* The switch flips at once, the other side takes a moment to load: until then
+   the page still shows the old one. */
+main {
+  transition: opacity 150ms;
+}
+body:has(.track-switch[aria-busy="true"]) main {
+  opacity: 0.5;
 }
 
 /* Motion here is only colour fades and a few slides; with Reduce Motion on,

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { Track } from "@/lib/tracks";
 
 /**
  * The alert knobs, as a pure schema.
@@ -34,9 +35,24 @@ export const AlertSettingsSchema = z.object({
   maxAlertsPerRun: z.number().int().min(1).max(200).default(20),
   discordEnabled: z.boolean().default(true),
   emailEnabled: z.boolean().default(true),
+  /**
+   * Full-time roles: off until asked for, since the first day brings hundreds
+   * at once. Closing-soon alerts for one you saved go out either way.
+   */
+  fullTimeEnabled: z.boolean().default(false),
+  fullTimeDigestMinScore: z.number().int().min(0).max(100).default(70),
+  fullTimeHighScoreMin: z.number().int().min(0).max(100).default(85),
 });
 
 export type AlertSettings = z.infer<typeof AlertSettingsSchema>;
+
+/** The scores a listing needs on its track, or null when the track isn't alerted on. */
+export function minimumsFor(settings: AlertSettings, track: Track): { digest: number; high: number } | null {
+  if (track === "INTERNSHIP") return { digest: settings.digestMinScore, high: settings.highScoreMin };
+  return settings.fullTimeEnabled
+    ? { digest: settings.fullTimeDigestMinScore, high: settings.fullTimeHighScoreMin }
+    : null;
+}
 
 export const ALERT_SETTING_KEYS = Object.keys(
   AlertSettingsSchema.shape,

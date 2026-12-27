@@ -15,6 +15,7 @@ import {
 function trackerApp(overrides: Partial<TrackerApplication> = {}): TrackerApplication {
   return {
     id: "a1",
+    track: "INTERNSHIP",
     listingId: "l1",
     company: "Acme",
     role: "Software Engineer Intern",

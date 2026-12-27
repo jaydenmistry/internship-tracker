@@ -12,6 +12,7 @@ function simplifyListing(overrides: Partial<NormalizedListing> = {}): Normalized
   return {
     source: "fake-simplify",
     sourceUid: "s-1",
+    track: "INTERNSHIP",
     company: "Ramp",
     title: "Software Engineering Intern, Backend",
     // The same posting, reached through Ashby's application page.
@@ -31,6 +32,7 @@ function boardListing(overrides: Partial<NormalizedListing> = {}): NormalizedLis
   return {
     source: "job-boards",
     sourceUid: "ashby:ramp:acf6b28d-767f-483f-8ff2-114620cd7e04",
+    track: "INTERNSHIP",
     company: "Ramp",
     title: "Software Engineering Intern, Backend",
     url: "https://jobs.ashbyhq.com/ramp/acf6b28d-767f-483f-8ff2-114620cd7e04",
@@ -247,12 +249,13 @@ describe.skipIf(!hasDb)("job boards (integration)", () => {
     await store.recordBoardChecks([{ key: row.key, status: "http_503" }], now);
     expect(await store.retryAllPaused()).toBe(0);
     expect(await store.loadBoardsToCheck()).toHaveLength(1);
-    await store.recordBoardChecks([{ key: row.key, status: "ok", total: 40, kept: 3 }], now);
+    await store.recordBoardChecks([{ key: row.key, status: "ok", total: 40, internships: 3, newGrad: 2 }], now);
     expect((await store.listBoards())[0]).toMatchObject({
       paused: false,
       lastStatus: "ok",
       lastJobCount: 40,
       lastInternCount: 3,
+      lastNewGradCount: 2,
     });
   });
 });

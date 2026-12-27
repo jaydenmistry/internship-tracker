@@ -25,6 +25,7 @@ import {
   type DraftRequest,
 } from "@/lib/claude/draftClient";
 import { defangPrompt } from "@/lib/networking/draft";
+import { DEFAULT_TRACK, type Track } from "@/lib/tracks";
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -52,6 +53,8 @@ export type LlmClient = DraftClient;
  * through so editing the JSON changes behaviour without a redeploy.
  */
 export interface AssessOptions {
+  /** Which search the posting is for: each has its own question. */
+  track?: Track;
   model?: string;
   effort?: DraftRequest["effort"];
   /** Who the score is for, one statement per line. */
@@ -87,12 +90,38 @@ const TRUNCATION_MARKER = "\n…[truncated]";
 
 const signed = (n: number): string => (n > 0 ? `+${n}` : String(n));
 
-const systemPrompt = (candidate: readonly string[], maxAdjustment: number): string => {
+/**
+ * What each search asks. Every word here is part of `assessmentKey`: changing
+ * the internship side marks the assessments already saved as out of date.
+ */
+const SEARCH: Record<Track, { opening: string[]; canTakeIt: string[] }> = {
+  INTERNSHIP: {
+    opening: ["You adjust a rule-based fit score for one candidate's internship search. The", "candidate:"],
+    canTakeIt: [
+      "- They can't if something the posting requires rules them out: a graduation",
+      "  date, degree level, class year, start date or country that none of their",
+      "  details fit. If it only takes bachelor's students, the graduation date that",
+      "  counts is the bachelor's.",
+      "- A requirement that either degree already meets is met; say nothing about it.",
+    ],
+  },
+  FULL_TIME: {
+    opening: ["You adjust a rule-based fit score for one candidate's search for a first", "full-time job. The candidate:"],
+    canTakeIt: [
+      "- They can't if something the posting requires rules them out: a degree they",
+      "  won't hold, a graduation or start date theirs doesn't fit, a country they",
+      "  aren't in, or two or more years of professional experience.",
+      "- Preferred or nice-to-have qualifications rule nothing out, and a requirement",
+      "  their details already meet is met; say nothing about either.",
+    ],
+  },
+};
+
+const systemPrompt = (track: Track, candidate: readonly string[], maxAdjustment: number): string => {
   /** A point on the scale, as a share of the largest adjustment. */
   const at = (share: number) => signed(Math.round(maxAdjustment * share)).padStart(5);
   return [
-    "You adjust a rule-based fit score for one candidate's internship search. The",
-    "candidate:",
+    ...SEARCH[track].opening,
     ...candidate.map((line) => `- ${line}`),
     "",
     "You are given a job posting and the rule score it already received. That score",
@@ -102,11 +131,7 @@ const systemPrompt = (candidate: readonly string[], maxAdjustment: number): stri
     "their focus.",
     "",
     "Whether they can take it:",
-    "- They can't if something the posting requires rules them out: a graduation",
-    "  date, degree level, class year, start date or country that none of their",
-    "  details fit. If it only takes bachelor's students, the graduation date that",
-    "  counts is the bachelor's.",
-    "- A requirement that either degree already meets is met; say nothing about it.",
+    ...SEARCH[track].canTakeIt,
     "- If it turns on something their details leave open, don't mark it down: score",
     '  the work, and start the rationale with "Check:" and what to confirm.',
     "",
@@ -228,7 +253,7 @@ export function assessmentKey(opts: AssessOptions = {}): string {
   return promptKey(
     opts.model ?? DEFAULT_MODEL,
     opts.effort ?? DEFAULT_EFFORT,
-    systemPrompt(opts.candidate ?? DEFAULT_CANDIDATE, maxAdjustment),
+    systemPrompt(opts.track ?? DEFAULT_TRACK, opts.candidate ?? DEFAULT_CANDIDATE, maxAdjustment),
     userPrompt({ company: "", title: "", postingText: "", ruleScore: 0 }, maxAdjustment),
     maxPostingTextChars,
   );
@@ -248,7 +273,7 @@ export async function assessPosting(
   const maxRationaleChars = opts?.maxRationaleChars ?? MAX_RATIONALE_CHARS;
 
   const text = await client.complete({
-    system: systemPrompt(opts?.candidate ?? DEFAULT_CANDIDATE, maxAdjustment),
+    system: systemPrompt(opts?.track ?? DEFAULT_TRACK, opts?.candidate ?? DEFAULT_CANDIDATE, maxAdjustment),
     prompt: defangPrompt(userPrompt(input, maxAdjustment, opts?.maxPostingTextChars)),
     model,
     effort: opts?.effort ?? DEFAULT_EFFORT,
@@ -274,7 +299,10 @@ export async function assessPosting(
  * 2026 on 73 live postings labelled by hand, two calls each: all 30 answers on
  * the 15 postings this candidate can't take ruled them out, none of the 100 on
  * the 50 they can take did, and two answers on one posting were 1.2 points
- * apart on average.
+ * apart on average. The full-time prompt, on 81 postings picked for hard cases:
+ * all 20 answers on the 10 they can't take ruled them out, none of the 120 on
+ * the 60 they can take did, 0.8 points apart. It over-uses "Check:", on 13 of
+ * the 60 answers about a role with nothing left open.
  *
  * An earlier set of 41 postings compared models. On the old prompt, which never
  * said when the candidate graduates, Haiku 4.5 ruled out 5 of 26 answers it

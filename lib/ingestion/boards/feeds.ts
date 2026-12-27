@@ -24,7 +24,9 @@ import {
   type NormalizedListing,
   type RecordNormalizeResult,
 } from "@/lib/ingestion/adapters/types";
-import { isWantedTerm, isWantedYear } from "@/lib/ingestion/terms";
+import { isNewGradTitle } from "@/lib/ingestion/new-grad";
+import { isForAnotherTerm, termsFromTitle } from "@/lib/ingestion/terms";
+import { INTERN_RE, type Track } from "@/lib/tracks";
 
 export const BOARDS_SOURCE_ID = "job-boards";
 
@@ -111,9 +113,6 @@ export function boardPageUrl(ref: BoardRef): string {
 /* Which postings to keep                                              */
 /* ------------------------------------------------------------------ */
 
-/** "International", "Internal Tools" and "Internationalization" must not match. */
-const INTERN_RE = /\b(?:intern|interns|internship|internships|co-?op)\b/i;
-
 /**
  * A tech role, by title. Deliberately broad: role type is the scoring
  * engine's job, so this only keeps out the obvious non-tech internships a
@@ -122,35 +121,15 @@ const INTERN_RE = /\b(?:intern|interns|internship|internships|co-?op)\b/i;
 const TECH_RE =
   /\b(?:software|engineer|engineering|developer|development|swe|sde|programm(?:er|ing)|data|machine\s+learning|ml|ai|security|infrastructure|platform|back[-\s]?end|front[-\s]?end|full[-\s]?stack|mobile|ios|android|systems?|cloud|devops|sre|reliability|quant(?:itative)?|research|scientist|computer|robotics|firmware|embedded)\b/i;
 
-const SEASON_RE = /\b(summer|fall|autumn|winter|spring)\s*'?(\d{4}|\d{2})\b/gi;
-const YEAR_RE = /\b(20\d{2})\b/g;
-
-/**
- * "Software Engineer Intern (Summer 2027)" → ["Summer 2027"]. A title naming
- * no season gives [] (the detail selector and scoring treat that as unknown,
- * not wrong).
- */
-export function termsFromTitle(title: string): string[] {
-  const terms = new Set<string>();
-  for (const m of title.matchAll(SEASON_RE)) {
-    const season = m[1].toLowerCase() === "autumn" ? "Fall" : m[1][0].toUpperCase() + m[1].slice(1).toLowerCase();
-    const year = m[2].length === 2 ? `20${m[2]}` : m[2];
-    terms.add(`${season} ${year}`);
-  }
-  return [...terms];
+/** A tech internship that isn't explicitly for a term we don't track. */
+export function isWantedInternship(title: string, internFlag = false): boolean {
+  return (internFlag || INTERN_RE.test(title)) && TECH_RE.test(title) && !isForAnotherTerm(title);
 }
 
-/**
- * Keep: a tech internship that isn't explicitly for a term we don't track. A
- * title naming seasons needs one we do ("Fall 2026" goes); one naming only a
- * year needs one of those terms' years ("(2026)" goes, "(2027)" stays).
- */
-export function isWantedInternship(title: string, internFlag = false): boolean {
-  if (!(internFlag || INTERN_RE.test(title)) || !TECH_RE.test(title)) return false;
-  const terms = termsFromTitle(title);
-  if (terms.length > 0) return terms.some(isWantedTerm);
-  const years = [...title.matchAll(YEAR_RE)].map((m) => m[1]);
-  return years.length === 0 || years.some(isWantedYear);
+/** The track a board's posting belongs on, or null for one we don't want. */
+export function trackOfPosting(title: string, internFlag = false): Track | null {
+  if (isWantedInternship(title, internFlag)) return "INTERNSHIP";
+  return !internFlag && isNewGradTitle(title) ? "FULL_TIME" : null;
 }
 
 /* ------------------------------------------------------------------ */
@@ -217,6 +196,8 @@ export interface FeedRead {
   total: number;
   /** The postings worth ingesting, as stored records. */
   kept: BoardRecord[];
+  /** How many of those are for each track. */
+  counts: Record<Track, number>;
 }
 
 /** Records that don't parse are skipped, not fatal: one odd posting can't hide a board. */
@@ -228,27 +209,31 @@ export function readFeed(ref: BoardRef, company: string, body: unknown): FeedRea
         ? GreenhouseFeed.parse(body).jobs
         : AshbyFeed.parse(body).jobs;
   const kept: BoardRecord[] = [];
+  const counts: Record<Track, number> = { INTERNSHIP: 0, FULL_TIME: 0 };
   for (const job of records) {
-    if (wanted(ref.ats, job)) kept.push({ ats: ref.ats, slug: ref.slug, company, job });
+    const track = trackOfJob(ref.ats, job);
+    if (!track) continue;
+    counts[track] += 1;
+    kept.push({ ats: ref.ats, slug: ref.slug, company, job });
   }
-  return { total: records.length, kept };
+  return { total: records.length, kept, counts };
 }
 
-function wanted(ats: BoardAts, job: unknown): boolean {
+/** The track a feed's posting belongs on; null when we don't want it, or can't read it. */
+function trackOfJob(ats: BoardAts, job: unknown): Track | null {
   switch (ats) {
     case "greenhouse": {
       const j = GreenhouseJob.safeParse(job);
-      return j.success && isWantedInternship(j.data.title);
+      return j.success ? trackOfPosting(j.data.title) : null;
     }
     case "lever": {
       const j = LeverJob.safeParse(job);
-      return j.success && isWantedInternship(j.data.text, /intern/i.test(j.data.categories?.commitment ?? ""));
+      return j.success ? trackOfPosting(j.data.text, /intern/i.test(j.data.categories?.commitment ?? "")) : null;
     }
     case "ashby": {
       const j = AshbyJob.safeParse(job);
-      return (
-        j.success && j.data.isListed !== false && isWantedInternship(j.data.title, j.data.employmentType === "Intern")
-      );
+      if (!j.success || j.data.isListed === false) return null;
+      return trackOfPosting(j.data.title, j.data.employmentType === "Intern");
     }
   }
 }
@@ -284,7 +269,15 @@ function normalizeUnsafe(raw: unknown): RecordNormalizeResult {
     .safeParse(raw);
   if (!rec.success) return { ok: false, error: "not a job-board record" };
   const { ats, slug, company } = rec.data;
-  const base = { source: BOARDS_SOURCE_ID, company, active: true, companyFaangPlus: false, raw };
+  const base = {
+    source: BOARDS_SOURCE_ID,
+    // A posting kept before a filter changed still rebuilds: it was an internship then.
+    track: trackOfJob(ats, rec.data.job) ?? "INTERNSHIP",
+    company,
+    active: true,
+    companyFaangPlus: false,
+    raw,
+  };
   const enc = encodeURIComponent(slug);
 
   let candidate: Record<string, unknown>;

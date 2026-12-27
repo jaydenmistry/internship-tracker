@@ -1,12 +1,12 @@
 # Deploying the internship tracker
 
-**None of this has ever been run.** There is no container runtime on the
-machine this was written on, so no image has been built and the stack has never
-started. Every step below is reasoned from the code and from your stack's
-conventions, not observed. [What is unverified](#what-is-unverified) at the
-bottom lists exactly where to look when something does not work.
+**It runs on hp-envy**, which builds and deploys every push to `main`. This
+guide is for setting it up from scratch. It was written before the first deploy
+and hasn't been rewritten since, so "never run" below means "not at the time of
+writing", and [What is unverified](#what-is-unverified) lists what was unknown
+then.
 
-What *has* been verified: against a real PostgreSQL 17 server, `prisma migrate
+What had been verified before that: against a real PostgreSQL 17 server, `prisma migrate
 deploy` applies all migrations from empty with no drift afterwards, the raw-SQL
 rank pass targets the right schema, and `backup.sh` / `restore.sh` round-trip a
 database. `next build` produces standalone output with the Prisma WASM query

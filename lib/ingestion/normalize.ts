@@ -6,6 +6,22 @@
  */
 
 // ---------------------------------------------------------------------------
+// Text
+// ---------------------------------------------------------------------------
+
+/**
+ * A source record without zero bytes, at any depth. Postgres refuses them in
+ * text and JSON alike, and jobright's descriptions sometimes carry one: the
+ * whole role would fail to save.
+ */
+export function withoutZeroBytes<T>(value: T): T {
+  if (typeof value === "string") return value.replaceAll("\0", "") as T;
+  if (Array.isArray(value)) return value.map(withoutZeroBytes) as T;
+  if (value === null || typeof value !== "object" || Object.getPrototypeOf(value) !== Object.prototype) return value;
+  return Object.fromEntries(Object.entries(value).map(([key, v]) => [withoutZeroBytes(key), withoutZeroBytes(v)])) as T;
+}
+
+// ---------------------------------------------------------------------------
 // Company
 // ---------------------------------------------------------------------------
 
@@ -102,93 +118,6 @@ export function locationBucket(locations: string[], remote: boolean): string {
     if (parts.length === 1 && /^remote$/i.test(parts[0])) return "remote";
   }
   return "unknown";
-}
-
-const US_STATES = new Set([
-  "AL", "AK", "AZ", "AR", "CA", "CO", "CT", "DE", "FL", "GA",
-  "HI", "ID", "IL", "IN", "IA", "KS", "KY", "LA", "ME", "MD",
-  "MA", "MI", "MN", "MS", "MO", "MT", "NE", "NV", "NH", "NJ",
-  "NM", "NY", "NC", "ND", "OH", "OK", "OR", "PA", "RI", "SC",
-  "SD", "TN", "TX", "UT", "VT", "VA", "WA", "WV", "WI", "WY",
-  "DC",
-]);
-
-const CA_PROVINCES = new Set([
-  "ON", "BC", "QC", "AB", "MB", "SK", "NS", "NB", "NL", "PE", "YT", "NT", "NU",
-]);
-
-/** Cities recognizable as Canadian when no region code/country is present. */
-const CA_CITIES = new Set([
-  "toronto", "vancouver", "montreal", "ottawa", "waterloo", "calgary", "edmonton", "mississauga",
-]);
-
-const COUNTRY_NAMES: Record<string, string> = {
-  "united states": "US",
-  "united states of america": "US",
-  usa: "US",
-  us: "US",
-  canada: "CA",
-  "united kingdom": "UK",
-  uk: "UK",
-  england: "UK",
-  scotland: "UK",
-  germany: "DE",
-  france: "FR",
-  ireland: "IE",
-  netherlands: "NL",
-  "the netherlands": "NL",
-  spain: "ES",
-  italy: "IT",
-  poland: "PL",
-  sweden: "SE",
-  denmark: "DK",
-  finland: "FI",
-  norway: "NO",
-  portugal: "PT",
-  belgium: "BE",
-  austria: "AT",
-  switzerland: "CH",
-  "czech republic": "CZ",
-  czechia: "CZ",
-  romania: "RO",
-  hungary: "HU",
-};
-
-function countryOfLocation(loc: string): string | null {
-  const trimmed = loc.trim();
-  if (/^remote(\s+in\s+(the\s+)?(usa?|united states))?$/i.test(trimmed)) return "US";
-  const parts = trimmed.split(",").map((p) => p.trim()).filter(Boolean);
-  // Scan from the most specific end (country / region code) backwards.
-  for (let i = parts.length - 1; i >= 0; i--) {
-    const part = parts[i];
-    const named = COUNTRY_NAMES[part.toLowerCase()];
-    if (named) return named;
-    if (/^[A-Za-z]{2}$/.test(part)) {
-      const code = part.toUpperCase();
-      if (US_STATES.has(code)) return "US";
-      if (CA_PROVINCES.has(code)) return "CA";
-    }
-  }
-  // City-only fallback (e.g. "Toronto").
-  if (parts.length > 0 && CA_CITIES.has(parts[0].toLowerCase())) return "CA";
-  return null;
-}
-
-/**
- * ISO-ish country labels derived from location strings. US state codes → "US",
- * Canadian provinces/cities → "CA", UK patterns → "UK", recognizable EU country
- * names → their code. A bare "Remote" (or remote flag with nothing else
- * derivable) → ["US"] — this app's context is US-remote. Deduped, insertion
- * order.
- */
-export function deriveCountries(locations: string[], remote: boolean): string[] {
-  const out = new Set<string>();
-  for (const loc of locations) {
-    const c = countryOfLocation(loc);
-    if (c) out.add(c);
-  }
-  if (out.size === 0 && remote) out.add("US");
-  return [...out];
 }
 
 // ---------------------------------------------------------------------------
@@ -303,16 +232,17 @@ export function extractRequisitionId(url: string): string | null {
     return m ? m[1] : null;
   }
 
-  // Lever: jobs.lever.co/{org}/{uuid}.
-  if (host === "jobs.lever.co") {
-    for (const s of segments) if (UUID_RE.test(s)) return s.toLowerCase();
-    return null;
+  // Lever: jobs.lever.co/{org}/{uuid}. Ashby: jobs.ashbyhq.com/{org}/{uuid}[/application].
+  // By position: some Ashby orgs are a UUID too, and reading that one as the
+  // job's id once piled 72 Shield AI postings into a single listing.
+  if (host === "jobs.lever.co" || host === "jobs.ashbyhq.com") {
+    const id = segments[1] ?? "";
+    return UUID_RE.test(id) ? id.toLowerCase() : null;
   }
 
-  // Ashby: jobs.ashbyhq.com/{org}/{uuid}[/application].
-  if (host === "jobs.ashbyhq.com") {
-    for (const s of segments) if (UUID_RE.test(s)) return s.toLowerCase();
-    return null;
+  // Amazon: [www.]amazon.jobs/{lang}/jobs/{digits}[/title].
+  if (host === "amazon.jobs" || host === "www.amazon.jobs") {
+    return u.pathname.match(/\/jobs\/(\d+)(?:\/|$)/)?.[1] ?? null;
   }
 
   // AMD-style careers site: careers.*/jobs/{digits}.

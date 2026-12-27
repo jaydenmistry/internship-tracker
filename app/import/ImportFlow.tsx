@@ -6,6 +6,7 @@ import { AppStatus } from "@/generated/prisma/enums";
 import type { CommitSummary } from "@/lib/applications/commit";
 import { celebrateImport } from "@/components/celebrate";
 import { unlock } from "@/components/celebrate/sound";
+import type { Track } from "@/lib/tracks";
 import PasteStep from "./PasteStep";
 import ReviewStep from "./ReviewStep";
 import {
@@ -19,7 +20,7 @@ import type { ParseIssue, ReviewRow } from "./types";
 
 type Step = "paste" | "review" | "done";
 
-export default function ImportFlow() {
+export default function ImportFlow({ track }: { track: Track }) {
   const [step, setStep] = useState<Step>("paste");
   const [text, setText] = useState("");
   const [rows, setRows] = useState<ReviewRow[]>([]);
@@ -35,7 +36,7 @@ export default function ImportFlow() {
   function analyze() {
     setError(null);
     startTransition(async () => {
-      const response = await analyzeImport(text);
+      const response = await analyzeImport(text, track);
       if (!response.ok) {
         setError(response.message);
         return;
@@ -81,6 +82,7 @@ export default function ImportFlow() {
   if (step === "paste") {
     return (
       <PasteStep
+        track={track}
         text={text}
         onTextChange={setText}
         onAnalyze={analyze}
@@ -93,6 +95,7 @@ export default function ImportFlow() {
   if (step === "review") {
     return (
       <ReviewStep
+        track={track}
         rows={rows}
         issues={issues}
         decisions={decisions}

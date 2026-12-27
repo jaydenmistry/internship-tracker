@@ -25,7 +25,10 @@ describe.skipIf(!hasDb)("rank persistence (integration)", () => {
   });
 
   let seq = 0;
-  async function seed(score: number | null, opts: { disqualified?: boolean } = {}) {
+  async function seed(
+    score: number | null,
+    opts: { disqualified?: boolean; track?: "INTERNSHIP" | "FULL_TIME" } = {},
+  ) {
     seq += 1;
     const name = `Co ${seq}`;
     const company = await prisma.company.upsert({
@@ -36,6 +39,7 @@ describe.skipIf(!hasDb)("rank persistence (integration)", () => {
     return prisma.listing.create({
       data: {
         companyId: company.id,
+        track: opts.track,
         title: `Role ${seq}`,
         normalizedTitle: `role ${seq}`,
         dedupKey: `co-${seq}|role|x`,
@@ -72,6 +76,16 @@ describe.skipIf(!hasDb)("rank persistence (integration)", () => {
     expect((await rankOf(high.id)).rank).toBe(1);
     expect((await rankOf(mid.id)).rank).toBe(2);
     expect((await rankOf(low.id)).rank).toBe(3);
+  });
+
+  it("ranks internships and full-time roles apart", async () => {
+    const intern = await seed(50);
+    const full = await seed(90, { track: "FULL_TIME" });
+    const lowerFull = await seed(40, { track: "FULL_TIME" });
+    await recomputeRanks(new Date());
+    expect((await rankOf(intern.id)).rank).toBe(1);
+    expect((await rankOf(full.id)).rank).toBe(1);
+    expect((await rankOf(lowerFull.id)).rank).toBe(2);
   });
 
   it("leaves disqualified listings unranked but remembers where they were", async () => {

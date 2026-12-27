@@ -41,6 +41,7 @@ const GROUPS: Array<{ title: string; keys: Array<[string, string]> }> = [
       ["f", "open the filters  (↑ ↓ move between sections)"],
       ["Esc", "close menu / panel, leave search"],
       ["?", "show or hide this sheet"],
+      ["m", "switch between internships and full-time"],
       ["Ctrl \\", "hide or show the sidebar (⌘\\ on a Mac)"],
     ],
   },

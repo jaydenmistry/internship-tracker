@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { hasTestDatabase } from "../db-url";
 import type {
   AdapterResult,
@@ -14,6 +14,7 @@ function listing(overrides: Partial<NormalizedListing> = {}): NormalizedListing 
   return {
     source: "fake-a",
     sourceUid: "uid-1",
+    track: "INTERNSHIP",
     company: "Acme Corp",
     title: "Software Engineer Intern",
     url: "https://boards.greenhouse.io/acme/jobs/1111",
@@ -161,7 +162,7 @@ describe.skipIf(!hasDb)("ingestion pipeline (integration)", () => {
     expect(await prisma.company.count()).toBe(1);
   });
 
-  it("flags likely-closed only when every source succeeds", async () => {
+  it("flags likely-closed when the listing's own sources succeed and no longer have it", async () => {
     const t1 = new Date("2026-09-18T06:00:00Z");
     const t2 = new Date("2026-09-19T06:00:00Z");
     const t3 = new Date("2026-09-20T06:00:00Z");
@@ -172,9 +173,9 @@ describe.skipIf(!hasDb)("ingestion pipeline (integration)", () => {
       now: t1,
     });
 
-    // Listing disappears, but the OTHER adapter failed → no likely-closed pass.
+    // The source that has it fails → it says nothing about what has closed.
     let s = await runIngestion({
-      adapterOverride: [fakeAdapter("fake-a", []), failingAdapter("fake-b")],
+      adapterOverride: [failingAdapter("fake-a")],
       skipDetail: true,
       log: quiet,
       now: t2,
@@ -202,6 +203,119 @@ describe.skipIf(!hasDb)("ingestion pipeline (integration)", () => {
     expect((await prisma.listing.findFirstOrThrow()).likelyClosed).toBe(false);
   });
 
+  it("one source failing doesn't keep another source's closed listings open", async () => {
+    const other = listing({
+      source: "fake-b",
+      sourceUid: "b-1",
+      company: "Globex",
+      url: "https://jobs.lever.co/globex/aaaaaaaa-1111-2222-3333-444444444444",
+    });
+    const run = (adapterOverride: SourceAdapter[], now: string) =>
+      runIngestion({ adapterOverride, skipDetail: true, log: quiet, now: new Date(now) });
+    await run([fakeAdapter("fake-a", [listing()]), fakeAdapter("fake-b", [other])], "2026-09-18T06:00:00Z");
+    const s = await run([fakeAdapter("fake-a", []), failingAdapter("fake-b")], "2026-09-19T06:00:00Z");
+
+    expect(s.likelyClosed).toBe(1);
+    const closed = await prisma.listing.findMany({ select: { likelyClosed: true, company: { select: { name: true } } } });
+    expect(Object.fromEntries(closed.map((l) => [l.company.name, l.likelyClosed]))).toEqual({
+      "Acme Corp": true,
+      Globex: false,
+    });
+  });
+
+  it("never adds a posting that had already closed, but still follows one it knows", async () => {
+    const adapter = (active: boolean) => fakeAdapter("fake-a", [listing({ active })]);
+    const first = await runIngestion({ adapterOverride: [adapter(false)], skipDetail: true, log: quiet });
+    expect(first.sources[0]).toMatchObject({ itemsSeen: 0, itemsNew: 0 });
+    expect(await prisma.listing.count()).toBe(0);
+
+    await runIngestion({ adapterOverride: [adapter(true)], skipDetail: true, log: quiet });
+    const closed = await runIngestion({ adapterOverride: [adapter(false)], skipDetail: true, log: quiet });
+    expect(closed.likelyClosed).toBe(1);
+    expect((await prisma.listing.findFirstOrThrow()).likelyClosed).toBe(true);
+  });
+
+  it("keeps an internship and a full-time role apart, even with the same title and place", async () => {
+    const twin = listing({
+      source: "fake-b",
+      sourceUid: "b-1",
+      track: "FULL_TIME",
+      url: "https://jobright.ai/jobs/info/abc123",
+    });
+    await runIngestion({
+      adapterOverride: [fakeAdapter("fake-a", [listing()]), fakeAdapter("fake-b", [twin])],
+      skipDetail: true,
+      log: quiet,
+    });
+    const rows = await prisma.listing.findMany({ orderBy: { track: "asc" }, select: { track: true, dedupKey: true } });
+    expect(rows.map((r) => r.track)).toEqual(["INTERNSHIP", "FULL_TIME"]);
+    expect(rows[0].dedupKey).toBe(rows[1].dedupKey);
+  });
+
+  it("still merges one requisition that two lists file differently", async () => {
+    await runIngestion({
+      adapterOverride: [
+        fakeAdapter("fake-a", [listing()]),
+        fakeAdapter("fake-b", [listing({ source: "fake-b", sourceUid: "b-1", track: "FULL_TIME" })]),
+      ],
+      skipDetail: true,
+      log: quiet,
+    });
+    const rows = await prisma.listing.findMany({ include: { sources: true } });
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ track: "INTERNSHIP" });
+    expect(rows[0].sources).toHaveLength(2);
+  });
+
+  it("merges one job-board posting that two lists file under different company names", async () => {
+    const id = "4fdf0ad2-7cc7-465d-8045-80adf42e90f1";
+    const run = (n: string, company: string, url: string) =>
+      fakeAdapter(`fake-${n}`, [listing({ source: `fake-${n}`, sourceUid: n, company, url })]);
+    await runIngestion({
+      adapterOverride: [
+        run("a", "Netic", `https://jobs.ashbyhq.com/netic/${id}/application?embed=true`),
+        run("b", "Cybernetic Labs", `https://jobs.ashbyhq.com/netic/${id}`),
+        // The same number on another company's own site proves nothing.
+        run("c", "Unrelated", `https://careers.unrelated.com/jobs?gh_jid=77`),
+        run("d", "Another", `https://careers.another.com/jobs?gh_jid=77`),
+      ],
+      skipDetail: true,
+      log: quiet,
+    });
+    const rows = await prisma.listing.findMany({ include: { company: true, sources: true }, orderBy: { firstSeen: "asc" } });
+    expect(rows.map((r) => [r.company.name, r.sources.length]).sort()).toEqual([["Another", 1], ["Netic", 2], ["Unrelated", 1]]);
+    expect(JSON.stringify(rows.find((r) => r.company.name === "Netic")!.mergedFrom)).toContain("same job board");
+  });
+
+  it("catches up a listing whose place wasn't recognised when it was created", async () => {
+    const adapter = fakeAdapter("fake-a", [listing({ locations: ["London, UK", "NYC"] })]);
+    await runIngestion({ adapterOverride: [adapter], skipDetail: true, log: quiet });
+    await prisma.listing.updateMany({ data: { countries: ["UK"], scoringConfigHash: "scored" } });
+    await runIngestion({ adapterOverride: [adapter], skipDetail: true, log: quiet });
+    const l = await prisma.listing.findFirstOrThrow();
+    expect(l.countries).toEqual(["UK", "US"]);
+    // Where it is counts toward the score, so it has to be scored again…
+    expect(l.scoringConfigHash).toBeNull();
+    await prisma.listing.updateMany({ data: { scoringConfigHash: "scored" } });
+    await runIngestion({ adapterOverride: [adapter], skipDetail: true, log: quiet });
+    // …once.
+    expect((await prisma.listing.findFirstOrThrow()).scoringConfigHash).toBe("scored");
+  });
+
+  it("saves a role whose source text carries a zero byte", async () => {
+    const withZero = listing({
+      postingText: "Build\0 services",
+      raw: { id: "uid-1", description: "Build\0 services", tags: ["go\0"] },
+    });
+    for (let run = 0; run < 2; run++) {
+      const summary = await runIngestion({ adapterOverride: [fakeAdapter("fake-a", [withZero])], skipDetail: true, log: quiet });
+      expect(summary.sources[0].itemsFailed).toBe(0);
+    }
+    const saved = await prisma.listing.findFirstOrThrow({ include: { sources: true } });
+    expect(saved.postingText).toBe("Build services");
+    expect(saved.sources[0].raw).toEqual({ id: "uid-1", description: "Build services", tags: ["go"] });
+  });
+
   it("persists the raw payload even when the adapter crashes after fetching", async () => {
     const crashingAfterFetch: SourceAdapter = {
       id: "fake-crash",
@@ -222,6 +336,28 @@ describe.skipIf(!hasDb)("ingestion pipeline (integration)", () => {
     expect(run.error).toContain("parser exploded");
     expect(run.rawGz).not.toBeNull();
     expect(run.rawSha256).toBeTruthy();
+  });
+
+  it("keeps one payload every few hours, and always the first of a run that went wrong", async () => {
+    const start = new Date("2026-12-27T06:00:00Z");
+    const crashing: SourceAdapter = {
+      id: "fake-a",
+      displayName: "fake-a",
+      fetch: async (ctx) => {
+        await ctx.saveRaw?.(`crash at ${ctx.now.toISOString()}`);
+        throw new Error("parser exploded");
+      },
+    };
+    const kept: Record<number, boolean> = {};
+    for (const hour of [0, 1, 2, 3, 4, 7, 8]) {
+      const now = new Date(start.getTime() + hour * 60 * 60 * 1000);
+      const adapter = hour === 2 || hour === 3 ? crashing : fakeAdapter("fake-a", [listing()], `payload ${hour}`);
+      await runIngestion({ adapterOverride: [adapter], now, skipDetail: true, log: quiet });
+      const run = await prisma.ingestRun.findFirstOrThrow({ where: { startedAt: now } });
+      expect(run.rawSha256).toBeTruthy();
+      kept[hour] = run.rawGz !== null;
+    }
+    expect(kept).toEqual({ 0: true, 1: false, 2: true, 3: false, 4: false, 7: true, 8: false });
   });
 
   it("records adapter failures on IngestRun and continues with other sources", async () => {
@@ -314,5 +450,73 @@ describe.skipIf(!hasDb)("ingestion pipeline (integration)", () => {
     const retried = await prisma.listing.findFirstOrThrow({ where: { url: { endsWith: "/2001" } } });
     expect(retried.detailFetchStatus).toBe("ok");
     expect(retried.postingText).toContain("Build things.");
+  });
+
+  it("stops asking a site that keeps refusing, and gives the best postings its answers", async () => {
+    const { runDetailFetch } = await import("@/lib/ingestion/pipeline");
+    const job = (company: string, n: number) =>
+      listing({
+        sourceUid: `wd-${n}`,
+        company,
+        title: `Software Engineer Intern ${n}`,
+        url: `https://${company.toLowerCase()}.wd1.myworkdayjobs.com/Careers/job/Atlanta/Role_R${1000 + n}`,
+        raw: { n },
+      });
+    const elsewhere = listing({ sourceUid: "gh", company: "Globex", url: "https://boards.greenhouse.io/globex/jobs/77" });
+    await runIngestion({
+      adapterOverride: [fakeAdapter("fake-a", [1, 2, 3, 4, 5].map((n) => job(`Co${n}`, n)).concat(elsewhere))],
+      skipDetail: true,
+      log: quiet,
+    });
+    // Best first, whatever order they arrived in.
+    for (const n of [1, 2, 3, 4, 5]) {
+      await prisma.listing.updateMany({ where: { url: { contains: `R${1000 + n}` } }, data: { gateScore: n * 10 } });
+    }
+    const asked: string[] = [];
+    const fetchStub: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.endsWith("/robots.txt")) return new Response("", { status: 404 });
+      asked.push(new URL(url).hostname.split(".")[0]);
+      return url.includes("myworkdayjobs")
+        ? new Response("slow down", { status: 429 })
+        : new Response(JSON.stringify({ content: "&lt;p&gt;Build things.&lt;/p&gt;" }), { status: 200 });
+    };
+    await runDetailFetch({ fetchImpl: fetchStub, selector: () => true, log: quiet, sleep: async () => {} });
+
+    // Several companies, one refusing site: it isn't asked again this run.
+    expect(asked.filter((a) => a.startsWith("co"))).toEqual(["co5", "co4", "co3"]);
+    expect(asked).toContain("boards-api");
+    const left = await prisma.listing.findMany({ where: { detailFetchedAt: null }, orderBy: { gateScore: "asc" } });
+    expect(left.map((l) => l.gateScore)).toEqual([10, 20]);
+  });
+
+  it("gives no site more than half of a run, so a long queue can't keep the others waiting", async () => {
+    const { runDetailFetch } = await import("@/lib/ingestion/pipeline");
+    const at = (n: number, url: string) => listing({ sourceUid: `u${n}`, company: `Co${n}`, url });
+    await runIngestion({
+      adapterOverride: [
+        fakeAdapter("fake-a", [
+          ...[1, 2, 3, 4, 5].map((n) => at(n, `https://co${n}.wd5.myworkdayjobs.com/x/job/Atlanta/Role_R${1000 + n}`)),
+          at(6, "https://boards.greenhouse.io/globex/jobs/77"),
+        ]),
+      ],
+      skipDetail: true,
+      log: quiet,
+    });
+    await prisma.listing.updateMany({ where: { url: { contains: "workday" } }, data: { gateScore: 90 } });
+    await prisma.listing.updateMany({ where: { url: { contains: "greenhouse" } }, data: { gateScore: 40 } });
+    vi.stubEnv("DETAIL_MAX_PER_RUN", "4");
+    try {
+      const asked = new Set<string>();
+      const fetchStub: typeof fetch = async (input) => {
+        if (!String(input).endsWith("/robots.txt")) asked.add(new URL(String(input)).hostname);
+        return new Response("", { status: 404 });
+      };
+      await runDetailFetch({ fetchImpl: fetchStub, selector: () => true, log: quiet, sleep: async () => {} });
+      expect([...asked].filter((h) => h.includes("workday"))).toHaveLength(2);
+      expect([...asked].some((h) => h.includes("greenhouse"))).toBe(true);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });

@@ -3,17 +3,18 @@ import type { AppStatus } from "@/generated/prisma/enums";
 import type { ImportRow } from "@/lib/applications/import";
 import { normalizeCompany, normalizeTitle } from "@/lib/ingestion/normalize";
 import { dropApplicationIfEmpty, holdsUserContent, USER_CONTENT_SELECT } from "@/lib/applications/keep";
+import type { Track } from "@/lib/tracks";
 
 /**
- * Finds an existing manual (unlinked) application for the same company+role.
- * Postgres can't index this comparison, but the manual set is small — it's
+ * Finds an existing manual (unlinked) application for the same company+role on
+ * the same track. Postgres can't index this comparison, but the manual set is small — it's
  * only the roles that matched no listing.
  */
-async function findManualApplication(company: string, role: string) {
+async function findManualApplication(company: string, role: string, track: Track | undefined) {
   const targetCompany = normalizeCompany(company);
   const targetRole = normalizeTitle(role);
   const candidates = await prisma.application.findMany({
-    where: { listingId: null, companyName: { not: null } },
+    where: { listingId: null, companyName: { not: null }, track },
     select: { id: true, status: true, ...USER_CONTENT_SELECT, companyName: true, roleTitle: true },
   });
   return (
@@ -89,6 +90,24 @@ export async function recordStatus(
 
 const hasNotes = (v: string | null | undefined) => typeof v === "string" && v.trim() !== "";
 
+/**
+ * What the file knows and a tracked application doesn't: the day it was sent,
+ * its notes. Only ever fills a gap, since what's on file may be newer than the
+ * export being read. True when it filled one.
+ */
+async function fillGaps(id: string, row: ImportRow): Promise<boolean> {
+  let filled = 0;
+  if (row.appliedAt) {
+    const appliedAt = new Date(row.appliedAt);
+    filled += (await prisma.application.updateMany({ where: { id, appliedAt: null }, data: { appliedAt } })).count;
+  }
+  if (hasNotes(row.notes)) {
+    const where = { id, OR: [{ notes: null }, { notes: "" }] };
+    filled += (await prisma.application.updateMany({ where, data: { notes: row.notes } })).count;
+  }
+  return filled > 0;
+}
+
 export async function commitImport(
   decisions: ImportDecision[],
   opts: { now?: Date } = {},
@@ -123,7 +142,7 @@ export async function commitImport(
               where: { listingId: decision.listingId },
               select: { id: true, ...USER_CONTENT_SELECT },
             })
-          : await findManualApplication(row.company, row.role);
+          : await findManualApplication(row.company, row.role, row.track);
         if (existing && !holdsUserContent(existing) && (await dropApplicationIfEmpty(existing.id))) {
           summary.updated += 1;
         } else if (existing) {
@@ -143,8 +162,9 @@ export async function commitImport(
 
         if (existing) {
           // Re-importing the same list must not duplicate or clobber history.
+          const filled = await fillGaps(existing.id, row);
           if (existing.status === status) {
-            summary.unchanged += 1;
+            summary[filled ? "updated" : "unchanged"] += 1;
           } else {
             await recordStatus(existing.id, status, {
               note: "bulk import",
@@ -155,9 +175,14 @@ export async function commitImport(
           continue;
         }
 
+        const listing = await prisma.listing.findUniqueOrThrow({
+          where: { id: decision.listingId },
+          select: { track: true },
+        });
         const created = await prisma.application.create({
           data: {
             listingId: decision.listingId,
+            track: listing.track,
             status,
             appliedAt,
             requisitionId: row.requisitionId,
@@ -178,10 +203,11 @@ export async function commitImport(
         // Manual rows have no listing to key on, so dedupe on the normalized
         // company + role the user typed. Without this, re-pasting the same
         // list silently doubles every unmatched application.
-        const existingManual = await findManualApplication(row.company, row.role);
+        const existingManual = await findManualApplication(row.company, row.role, row.track);
         if (existingManual) {
+          const filled = await fillGaps(existingManual.id, row);
           if (existingManual.status === status) {
-            summary.unchanged += 1;
+            summary[filled ? "updated" : "unchanged"] += 1;
           } else {
             await recordStatus(existingManual.id, status, {
               note: "bulk import",
@@ -195,6 +221,7 @@ export async function commitImport(
         const created = await prisma.application.create({
           data: {
             listingId: null,
+            track: row.track,
             companyName: row.company,
             roleTitle: row.role,
             location: row.location,
@@ -226,6 +253,7 @@ export async function loadMatchableListings() {
   const listings = await prisma.listing.findMany({
     select: {
       id: true,
+      track: true,
       title: true,
       locations: true,
       url: true,
@@ -237,6 +265,7 @@ export async function loadMatchableListings() {
   });
   return listings.map((l) => ({
     id: l.id,
+    track: l.track,
     company: l.company.name,
     title: l.title,
     locations: l.locations,

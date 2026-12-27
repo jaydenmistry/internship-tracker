@@ -1,8 +1,9 @@
 /**
  * The listings table's customizable layout: which columns show, in what
  * order and at what width, and which items the toolbar carries. Pure — the
- * table holds it in state and persists it in a cookie (LAYOUT_COOKIE), which
- * the page reads so the server renders the user's layout on the first byte.
+ * table holds it in state and persists it in a cookie, one per track
+ * (layoutCookie), which the page reads so the server renders the user's layout
+ * on the first byte.
  *
  * The cookie is user-controlled input, so `parseLayout` treats it as
  * untrusted: unknown ids are dropped, missing ones come back in their default
@@ -10,9 +11,12 @@
  */
 
 import { z } from "zod";
+import { TRACKS, type Track } from "@/lib/tracks";
 import type { SortKey } from "./table-state";
 
-export const LAYOUT_COOKIE = "listings-layout";
+/** Each track's table is arranged on its own: they have different columns. */
+export const layoutCookie = (track: Track): string =>
+  track === "INTERNSHIP" ? "listings-layout" : "listings-layout-full-time";
 
 export type ColumnId = SortKey;
 
@@ -29,6 +33,8 @@ export interface ColumnDef {
   core?: true;
   /** Can't be hidden — the row needs something to be recognized by. */
   locked?: true;
+  /** Only that track's table has it. */
+  only?: Track;
 }
 
 /**
@@ -41,6 +47,8 @@ export const COLUMN_DEFS: readonly ColumnDef[] = [
   { id: "company", label: "company", width: 160, min: 72, core: true },
   { id: "role", label: "role", width: 160, min: 120, max: 1600, core: true, locked: true },
   { id: "location", label: "location", width: 144, min: 64 },
+  { id: "pay", label: "pay", align: "right", width: 56, min: 44, only: "FULL_TIME" },
+  { id: "experience", label: "experience", width: 84, min: 56, only: "FULL_TIME" },
   { id: "age", label: "age", align: "right", width: 52, min: 40 },
   { id: "deadline", label: "deadline", width: 76, min: 56 },
   { id: "status", label: "status", width: 104, min: 64 },
@@ -51,6 +59,9 @@ export const FILL_COLUMN: ColumnId = "role";
 export const MAX_COLUMN_WIDTH = 640;
 
 const DEF = new Map(COLUMN_DEFS.map((c) => [c.id, c]));
+
+/** One track's columns, in their default order. */
+const columnsOf = (track: Track): readonly ColumnDef[] => COLUMN_DEFS.filter((c) => !c.only || c.only === track);
 
 export function columnDef(id: ColumnId): ColumnDef {
   return DEF.get(id)!;
@@ -84,14 +95,22 @@ export interface TableLayout {
   toolbarHidden: ToolbarItemId[];
 }
 
-export const DEFAULT_LAYOUT: TableLayout = {
-  order: COLUMN_DEFS.map((c) => c.id),
-  hidden: [],
-  widths: {},
-  toolbarHidden: [],
-};
+/**
+ * Off until asked for. With pay and experience added, the full-time table needs
+ * the room for its titles, where "New Grad" comes last; few of those roles
+ * have a deadline.
+ */
+const HIDDEN_AT_FIRST: Record<Track, ColumnId[]> = { INTERNSHIP: [], FULL_TIME: ["deadline", "source"] };
 
-const COLUMN_IDS = new Set<string>(COLUMN_DEFS.map((c) => c.id));
+const DEFAULT_LAYOUTS = Object.fromEntries(
+  TRACKS.map((track) => [
+    track,
+    { order: columnsOf(track).map((c) => c.id), hidden: HIDDEN_AT_FIRST[track], widths: {}, toolbarHidden: [] },
+  ]),
+) as unknown as Record<Track, TableLayout>;
+
+export const defaultLayout = (track: Track): TableLayout => DEFAULT_LAYOUTS[track];
+
 const TOOLBAR_IDS = new Set<string>(TOOLBAR_ITEMS.map((t) => t.id));
 
 const Stored = z.object({
@@ -106,9 +125,10 @@ export function clampWidth(id: ColumnId, width: number): number {
   return Math.round(Math.min(def.max ?? MAX_COLUMN_WIDTH, Math.max(def.min, width)));
 }
 
-/** A cookie value (URI-encoded JSON) → a valid layout, never throwing. */
-export function parseLayout(raw: string | undefined | null): TableLayout {
-  if (!raw) return DEFAULT_LAYOUT;
+/** A cookie value (URI-encoded JSON) → a valid layout for the track, never throwing. */
+export function parseLayout(raw: string | undefined | null, track: Track): TableLayout {
+  const defaults = defaultLayout(track);
+  if (!raw) return defaults;
   // Next.js hands cookies over already decoded; a raw header value isn't.
   let json: unknown;
   try {
@@ -117,42 +137,44 @@ export function parseLayout(raw: string | undefined | null): TableLayout {
     try {
       json = JSON.parse(decodeURIComponent(raw));
     } catch {
-      return DEFAULT_LAYOUT;
+      return defaults;
     }
   }
   const parsed = Stored.safeParse(json);
-  if (!parsed.success) return DEFAULT_LAYOUT;
-  const { o = [], h = [], w = {}, t = [] } = parsed.data;
+  if (!parsed.success) return defaults;
+  const columns = columnsOf(track);
+  const ids = new Set<string>(defaults.order);
+  const { o = [], h = defaults.hidden, w = {}, t = [] } = parsed.data;
 
-  const known = [...new Set(o.filter((id) => COLUMN_IDS.has(id)))] as ColumnId[];
+  const known = [...new Set(o.filter((id) => ids.has(id)))] as ColumnId[];
   // A column added after the cookie was written slots in after the column
   // that precedes it by default, rather than at the end.
   const order = [...known];
-  for (const def of COLUMN_DEFS) {
+  for (const [at, def] of columns.entries()) {
     if (order.includes(def.id)) continue;
-    const at = COLUMN_DEFS.findIndex((c) => c.id === def.id);
-    const before = COLUMN_DEFS.slice(0, at).map((c) => c.id).filter((id) => order.includes(id)).pop();
+    const before = columns.slice(0, at).map((c) => c.id).filter((id) => order.includes(id)).pop();
     order.splice(before ? order.indexOf(before) + 1 : 0, 0, def.id);
   }
 
   const widths: TableLayout["widths"] = {};
   for (const [id, value] of Object.entries(w)) {
-    if (COLUMN_IDS.has(id) && Number.isFinite(value)) widths[id as ColumnId] = clampWidth(id as ColumnId, value);
+    if (ids.has(id) && Number.isFinite(value)) widths[id as ColumnId] = clampWidth(id as ColumnId, value);
   }
 
   return {
     order,
-    hidden: [...new Set(h)].filter((id) => COLUMN_IDS.has(id) && !columnDef(id as ColumnId).locked) as ColumnId[],
+    hidden: [...new Set(h)].filter((id) => ids.has(id) && !columnDef(id as ColumnId).locked) as ColumnId[],
     widths,
     toolbarHidden: [...new Set(t)].filter((id) => TOOLBAR_IDS.has(id)) as ToolbarItemId[],
   };
 }
 
 /** The cookie value: short keys, defaults left out, URI-encoded. */
-export function serializeLayout(layout: TableLayout): string {
+export function serializeLayout(layout: TableLayout, track: Track): string {
+  const defaults = defaultLayout(track);
   const out: z.infer<typeof Stored> = {};
-  if (layout.order.join() !== DEFAULT_LAYOUT.order.join()) out.o = layout.order;
-  if (layout.hidden.length) out.h = layout.hidden;
+  if (layout.order.join() !== defaults.order.join()) out.o = layout.order;
+  if (layout.hidden.join() !== defaults.hidden.join()) out.h = layout.hidden;
   if (Object.keys(layout.widths).length) out.w = layout.widths;
   if (layout.toolbarHidden.length) out.t = layout.toolbarHidden;
   return encodeURIComponent(JSON.stringify(out));

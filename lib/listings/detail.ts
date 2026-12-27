@@ -7,6 +7,7 @@ import { getActiveResume } from "@/lib/resume/store";
 import { parseMergeAudit } from "@/lib/ingestion/merge-audit";
 import { jobrightLink } from "@/lib/listings/query";
 import { loadCompanyPeople, type CompanyPerson } from "@/lib/networking/contacts";
+import type { Track } from "@/lib/tracks";
 
 /**
  * Read model for the detail panel: everything about one listing that the lean
@@ -75,6 +76,7 @@ export interface FetchStatusInfo {
 
 export interface ListingDetail {
   id: string;
+  track: Track;
   company: string;
   faangPlus: boolean;
   title: string;
@@ -84,6 +86,8 @@ export interface ListingDetail {
   jobrightUrl: string | null;
   requisitionId: string | null;
   salary: string | null;
+  /** Years of experience the posting requires; only read for full-time roles. */
+  minYears: number | null;
   sponsorship: string | null;
   degrees: string[];
   terms: string[];
@@ -205,7 +209,7 @@ export async function loadListingDetail(id: string): Promise<ListingDetail | nul
   });
   if (!l) return null;
 
-  const { config } = loadScoringConfig();
+  const config = loadScoringConfig().configs[l.track];
 
   const audit = parseMergeAudit(l.mergedFrom);
 
@@ -218,7 +222,7 @@ export async function loadListingDetail(id: string): Promise<ListingDetail | nul
   const activeWeights = COMPONENT_NAMES.filter((n) => (config.weights[n] ?? 0) > 0);
   const weightSum = activeWeights.reduce((s, n) => s + (config.weights[n] ?? 0), 0);
   const components: ComponentDetail[] = breakdown
-    ? COMPONENT_NAMES.map((name) => {
+    ? COMPONENT_NAMES.filter((name) => breakdown[name] || activeWeights.includes(name)).map((name) => {
         const c = breakdown[name] ?? { points: 0, max: 0, evidence: [] };
         const weight = config.weights[name] ?? 0;
         const contribution =
@@ -264,6 +268,7 @@ export async function loadListingDetail(id: string): Promise<ListingDetail | nul
 
   return {
     id: l.id,
+    track: l.track,
     company: l.company.name,
     faangPlus: l.company.faangPlus,
     title: l.title,
@@ -273,6 +278,7 @@ export async function loadListingDetail(id: string): Promise<ListingDetail | nul
     jobrightUrl: jobrightLink(l.url, l.sources),
     requisitionId: l.requisitionId,
     salary: l.salary,
+    minYears: l.minYears,
     sponsorship: l.sponsorship,
     degrees: l.degrees,
     terms: l.terms,

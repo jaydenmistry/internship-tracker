@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AppStatus } from "@/generated/prisma/enums";
+import { TRACK_LABELS, type Track } from "@/lib/tracks";
 import RowActions from "./RowActions";
 import {
   defaultDecision,
@@ -16,6 +17,8 @@ import {
 import type { ParseIssue, ReviewRow } from "./types";
 
 interface Props {
+  /** The side these rows go to, unless one names its own. */
+  track: Track;
   rows: ReviewRow[];
   issues: ParseIssue[];
   decisions: DecisionMap;
@@ -64,6 +67,7 @@ function isEditable(target: EventTarget | null): boolean {
 }
 
 export default function ReviewStep({
+  track,
   rows,
   issues,
   decisions,
@@ -170,6 +174,10 @@ export default function ReviewStep({
           <span className="text-info">{summary.manual} manual</span>
           <span className="text-faint"> · </span>
           <span className="text-faint">{summary.skip} skipped</span>
+        </p>
+        <p className="text-callout text-faint">
+          Going to {TRACK_LABELS[track].toLowerCase()}
+          {rows.some((r) => r.row.track && r.row.track !== track) && ", or the side the file names"}
         </p>
 
         {summary.untouched > 0 && (
@@ -327,6 +335,12 @@ export default function ReviewStep({
                     </div>
                     {row.row.location && (
                       <div className="truncate text-subhead text-faint">{row.row.location}</div>
+                    )}
+                    {row.row.status && (
+                      <div className="truncate text-subhead text-faint" title="From the file; it wins over the status chosen above">
+                        {STATUS_LABELS[row.row.status]}
+                        {row.row.appliedAt && `, ${row.row.appliedAt.slice(0, 10)}`}
+                      </div>
                     )}
                   </td>
 

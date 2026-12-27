@@ -22,6 +22,13 @@ enum AppStatus {
   SKIPPED
 }
 
+/// Which search a posting or application belongs to. The app shows one at a
+/// time and keeps both up to date (lib/tracks.ts).
+enum Track {
+  INTERNSHIP
+  FULL_TIME
+}
+
 enum AlertKind {
   DAILY_DIGEST
   HIGH_SCORE
@@ -56,6 +63,9 @@ model Listing {
   id              String    @id @default(cuid())
   companyId       String
   company         Company   @relation(fields: [companyId], references: [id])
+  /// Decided when the listing is created, from its title and source; ingestion
+  /// never changes it, and dedup only compares listings on the same track.
+  track           Track     @default(INTERNSHIP)
   title           String
   normalizedTitle String
   /// norm(company)|norm(title)|locationBucket — candidate-lookup key for dedup.
@@ -103,11 +113,17 @@ model Listing {
   disqualifyReasons String[]
   scoredAt          DateTime?
   scoringConfigHash String?
+  /// What stage 1 read in the posting, kept so the table can show it: dollars
+  /// per hour (lib/scoring/pay.ts), and for full-time roles the years of
+  /// experience required (lib/scoring/experience.ts). Null when it doesn't say.
+  payHourly         Float?
+  minYears          Int?
 
-  /// Global position by finalScore, assigned at the end of every scoring run so
-  /// every reader agrees on it. Null for disqualified listings, which have no
-  /// meaningful position. `previousRank` is the value from the run before, kept
-  /// so the UI can show movement; equal ranks mean the listing did not move.
+  /// Position by finalScore within its track, assigned at the end of every
+  /// scoring run so every reader agrees on it. Null for disqualified listings,
+  /// which have no meaningful position. `previousRank` is the value from the
+  /// run before, kept so the UI can show movement; equal ranks mean the listing
+  /// did not move.
   rank          Int?
   previousRank  Int?
   /// When rank last CHANGED (not when it was last recomputed), so "moved
@@ -135,6 +151,7 @@ model Listing {
   @@index([gateScore])
   @@index([rank])
   @@index([likelyClosed, dismissed])
+  @@index([track, likelyClosed])
 }
 
 /// Per-source presence; powers dedup and likely-closed detection.
@@ -194,6 +211,8 @@ model LlmAssessment {
 /// listing later while keeping their own fields.
 model Application {
   id                  String            @id @default(cuid())
+  /// The listing's track; for a manual entry, the side it was added on.
+  track               Track             @default(INTERNSHIP)
   listingId           String?           @unique
   listing             Listing?          @relation(fields: [listingId], references: [id], onDelete: SetNull)
   companyName         String? // manual-entry fields; retained after linking
@@ -387,8 +406,9 @@ model OutreachMessage {
 }
 
 /// A company's public job board on Greenhouse, Lever or Ashby, polled every
-/// cycle by the `job-boards` adapter for internships. Discovered from apply
-/// links already in the catalog, or added by hand on /boards.
+/// cycle by the `job-boards` adapter for internships and new-grad roles.
+/// Discovered from apply links already in the catalog, or added by hand on
+/// /boards.
 model JobBoard {
   id                  String    @id @default(cuid())
   /// greenhouse | lever | ashby
@@ -409,6 +429,8 @@ model JobBoard {
   lastJobCount        Int?
   /// Tech internships kept from the last successful check.
   lastInternCount     Int?
+  /// New-grad tech roles kept from the last successful check.
+  lastNewGradCount    Int?
   /// Failed checks in a row; at PAUSE_AFTER_FAILURES the board is skipped until retried.
   consecutiveFailures Int       @default(0)
 }

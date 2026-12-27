@@ -11,6 +11,7 @@ import {
   loadScoringConfig,
   stableStringify,
 } from "@/lib/scoring/config";
+import { COUNTRY_CODES } from "@/lib/ingestion/countries";
 
 const SHIPPED_PATH = path.resolve(process.cwd(), "config/scoring.json");
 const SHIPPED_TEXT = readFileSync(SHIPPED_PATH, "utf8");
@@ -70,17 +71,19 @@ describe("loadScoringConfig — the shipped default file", () => {
     expect(hash).toMatch(/^[0-9a-f]{64}$/);
   });
 
-  it("round-trips: the parsed config re-serializes to the same hash", () => {
-    const { config, hash } = loadScoringConfig();
-    expect(hashScoringConfig(config)).toBe(hash);
-    const reloaded = loadScoringConfig(reader(JSON.stringify(config)));
+  it("hashes every track's complete settings", () => {
+    const { configs, hash } = loadScoringConfig();
+    expect(hashScoringConfig(configs)).toBe(hash);
+    const reloaded = loadScoringConfig(reader(JSON.stringify(JSON.parse(SHIPPED_TEXT))));
     expect(reloaded.hash).toBe(hash);
   });
 
   it("defines every weight the engine reads", () => {
-    const { config } = loadScoringConfig();
+    const { configs } = loadScoringConfig();
     for (const name of COMPONENT_NAMES) {
-      expect(typeof config.weights[name], `weights.${name}`).toBe("number");
+      expect(typeof configs.FULL_TIME.weights[name], `weights.${name}`).toBe("number");
+      // How much experience a role asks for doesn't come up for internships.
+      if (name !== "experience") expect(typeof configs.INTERNSHIP.weights[name], `weights.${name}`).toBe("number");
     }
   });
 
@@ -110,20 +113,54 @@ describe("loadScoringConfig — the shipped default file", () => {
 
   it("blocks exactly the non-US countries deriveCountries can emit", () => {
     const { config } = loadScoringConfig();
-    // Mirrors COUNTRY_NAMES / CA_PROVINCES in lib/ingestion/normalize.ts.
-    const emittable = [
-      "CA", "UK", "DE", "FR", "IE", "NL", "ES", "IT", "PL", "SE",
-      "DK", "FI", "NO", "PT", "BE", "AT", "CH", "CZ", "RO", "HU",
-    ];
     const blocked = config.disqualifiers.workAuthorization.blockedCountries;
-    expect([...blocked].sort()).toEqual([...emittable].sort());
-    expect(blocked).not.toContain("US");
+    expect([...blocked].sort()).toEqual(COUNTRY_CODES.filter((code) => code !== "US"));
   });
 
   it("keeps the llm threshold at or above the detail-fetch threshold", () => {
     const { config } = loadScoringConfig();
     expect(config.thresholds.llmMin).toBeGreaterThanOrEqual(config.thresholds.detailFetchMin);
     expect(config.llm.maxAdjustment).toBe(15);
+  });
+});
+
+describe("tracks", () => {
+  const withTracks = (tracks: unknown) =>
+    loadScoringConfig(reader(JSON.stringify({ ...JSON.parse(SHIPPED_TEXT), tracks })));
+
+  it("leaves internships exactly the shared settings", () => {
+    const { tracks, ...shared } = JSON.parse(SHIPPED_TEXT) as Record<string, unknown>;
+    expect(tracks).toBeDefined();
+    const alone = loadScoringConfig(reader(JSON.stringify(shared)));
+    const { config, configs } = loadScoringConfig();
+    expect(config).toBe(configs.INTERNSHIP);
+    expect(configs.INTERNSHIP).toEqual(alone.config);
+    expect(configs.INTERNSHIP.experience).toBeUndefined();
+  });
+
+  it("merges a track's objects, replaces its lists and values, and drops what is null", () => {
+    const { configs } = withTracks({
+      FULL_TIME: {
+        weights: { pay: 9 },
+        llm: { candidate: ["Someone else."] },
+        disqualifiers: { advancedDegrees: { mastersPatterns: null } },
+      },
+    });
+    const { INTERNSHIP: intern, FULL_TIME: full } = configs;
+    expect(full.weights).toEqual({ ...intern.weights, pay: 9 });
+    expect(full.llm).toEqual({ ...intern.llm, candidate: ["Someone else."] });
+    expect(intern.disqualifiers.advancedDegrees.mastersPatterns).toBeDefined();
+    expect(full.disqualifiers.advancedDegrees.mastersPatterns).toBeUndefined();
+    expect(full.disqualifiers.closed).toEqual(intern.disqualifiers.closed);
+  });
+
+  it("gives both tracks the shared settings when there are no overrides", () => {
+    const { configs } = withTracks(undefined);
+    expect(configs.FULL_TIME).toEqual(configs.INTERNSHIP);
+  });
+
+  it("names the track a bad override belongs to", () => {
+    expect(() => withTracks({ FULL_TIME: { weights: { pay: -1 } } })).toThrow(/tracks\.FULL_TIME: weights\.pay/);
   });
 });
 
@@ -227,6 +264,13 @@ describe("loadScoringConfig — failures name the path and the issue", () => {
         delete (c.disqualifiers as Record<string, unknown>).closed;
       },
       /disqualifiers\.closed/,
+    ],
+    [
+      "a track that doesn't exist",
+      (c) => {
+        c.tracks = { FULLTIME: (c.tracks as Record<string, unknown>).FULL_TIME };
+      },
+      /no such track as FULLTIME/,
     ],
     [
       "a half-life of zero",

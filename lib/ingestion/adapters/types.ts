@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { TRACKS } from "@/lib/tracks";
 
 /**
  * The normalized shape every adapter emits. Everything crossing this boundary
@@ -9,9 +10,12 @@ export const NormalizedListingSchema = z.object({
   source: z.string().min(1),
   /** Stable per-source id: Simplify's UUID; a URL hash for scraped sources. */
   sourceUid: z.string().min(1),
+  /** Internship or full-time: `trackOf(title, …)` with the source's own kind as the fallback. */
+  track: z.enum(TRACKS).default("INTERNSHIP"),
   company: z.string().min(1),
   title: z.string().min(1),
-  url: z.url(),
+  /** Web links only: it becomes the Apply button, and "javascript:" is a valid URL too. */
+  url: z.url({ protocol: /^https?$/ }),
   locations: z.array(z.string()).default([]),
   remote: z.boolean().default(false),
   category: z.string().optional(),

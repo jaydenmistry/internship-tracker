@@ -58,7 +58,7 @@ export default function Heatmap({ data }: { data: HeatmapData }) {
       ? "No applications in the last year yet. Your first one lights up a square."
       : `${data.total} application${data.total === 1 ? "" : "s"} on ${data.activeDays} day${
           data.activeDays === 1 ? "" : "s"
-        } in the last year`;
+        } in the last year, internships and full-time together`;
 
   return (
     <section aria-labelledby="heatmap-title" className="card flex flex-col gap-3 px-4 py-3.5">

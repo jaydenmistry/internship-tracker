@@ -4,6 +4,7 @@ import { categoryGroup, cleanTerms } from "@/lib/listings/facets";
 import { primaryLocation } from "@/lib/listings/location";
 import { countMergeEntries } from "@/lib/ingestion/merge-audit";
 import { canonicalizeUrl, isJobrightUrl } from "@/lib/ingestion/normalize";
+import type { Track } from "@/lib/tracks";
 
 /** jobright's page for a listing: its own link if that's still jobright's,
  *  else the one its intern-list source carries. */
@@ -15,16 +16,17 @@ export function jobrightLink(url: string, sources: { url: string }[]): string | 
 /**
  * Read model for the main table.
  *
- * The whole eligible catalog ships to the client once so sorting and filtering
- * on every column stay instant; the row shape is kept deliberately lean for
- * that reason. Anything only the detail panel needs (posting text, full score
+ * Every open listing on one track ships to the client at once so sorting and
+ * filtering on every column stay instant; the row shape is kept deliberately
+ * lean for that reason. Closed ones, which are most of the catalog, come only
+ * when asked for. Anything only the detail panel needs (posting text, full score
  * breakdown, evidence, timeline) is fetched per row on demand.
  */
 export interface ListingRow {
   id: string;
   /**
-   * Global position by score, assigned during the scoring run — NOT derived
-   * from load order, so every tab and every filtered view agrees on it.
+   * Position by score within its track, assigned during the scoring run — NOT
+   * derived from load order, so every tab and every filtered view agrees on it.
    * Null for disqualified listings. `previousRank` shows where it moved from.
    */
   rank: number | null;
@@ -62,6 +64,9 @@ export interface ListingRow {
   jobrightUrl: string | null;
   score: number | null;
   llmAdjustment: number | null;
+  /** Dollars per hour, and years of experience required, where the posting says. */
+  payHourly: number | null;
+  minYears: number | null;
   /** ISO dates — Server Components can't hand Date objects to client code. */
   postedAt: string | null;
   firstSeen: string;
@@ -93,8 +98,20 @@ export interface ListingRow {
   fetchStatus: string | null;
 }
 
-export async function loadListingRows(): Promise<ListingRow[]> {
+export interface ListingRowsQuery {
+  track: Track;
+  /** Also the closed postings you never applied to. */
+  includeClosed?: boolean;
+}
+
+/** How many closed postings `includeClosed` would add. */
+export function countClosedListings(track: Track): Promise<number> {
+  return prisma.listing.count({ where: { track, likelyClosed: true, application: null } });
+}
+
+export async function loadListingRows({ track, includeClosed = false }: ListingRowsQuery): Promise<ListingRow[]> {
   const rows = await prisma.listing.findMany({
+    where: { track, ...(includeClosed ? {} : { OR: [{ likelyClosed: false }, { application: { isNot: null } }] }) },
     select: {
       id: true,
       rank: true,
@@ -109,6 +126,8 @@ export async function loadListingRows(): Promise<ListingRow[]> {
       url: true,
       finalScore: true,
       llmAdjustment: true,
+      payHourly: true,
+      minYears: true,
       postedAt: true,
       firstSeen: true,
       deadline: true,
@@ -150,6 +169,8 @@ export async function loadListingRows(): Promise<ListingRow[]> {
     jobrightUrl: jobrightLink(l.url, l.sources),
     score: l.finalScore,
     llmAdjustment: l.llmAdjustment,
+    payHourly: l.payHourly,
+    minYears: l.minYears,
     postedAt: l.postedAt?.toISOString() ?? null,
     firstSeen: l.firstSeen.toISOString(),
     deadline: l.deadline?.toISOString() ?? null,

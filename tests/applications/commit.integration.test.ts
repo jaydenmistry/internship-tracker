@@ -10,7 +10,6 @@ function row(overrides: Partial<ImportRow> = {}): ImportRow {
     role: "Software Engineer Intern - Backend",
     location: "Menlo Park, CA",
     lineNumber: 1,
-    raw: "Robinhood, Software Engineer Intern - Backend, Menlo Park, CA",
     ...overrides,
   };
 }
@@ -55,6 +54,32 @@ describe.skipIf(!hasDb)("application import commit (integration)", () => {
       },
     });
   }
+
+  it("fills in the date and note a tracked application lacks, and never replaces them", async () => {
+    const listing = await seedListing();
+    // A listing with nothing but a letter written before applying, say.
+    const before = await prisma.application.create({ data: { listingId: listing.id, status: "NOT_APPLIED" } });
+    const file = row({ status: "APPLIED", appliedAt: "2026-11-03T05:00:00.000Z", notes: "Referred by Sam" });
+    expect(await commitImport([{ row: file, listingId: listing.id }])).toMatchObject({ updated: 1 });
+    const restored = await prisma.application.findUniqueOrThrow({ where: { id: before.id } });
+    expect(restored).toMatchObject({ status: "APPLIED", notes: "Referred by Sam" });
+    expect(restored.appliedAt).toEqual(new Date("2026-11-03T05:00:00.000Z"));
+
+    // A lost note comes back from the same file, with the status already right.
+    await prisma.application.update({ where: { id: before.id }, data: { notes: null } });
+    expect(await commitImport([{ row: file, listingId: listing.id }])).toMatchObject({ updated: 1, unchanged: 0 });
+    // What's there already is newer than any file.
+    const older = row({ ...file, appliedAt: "2026-01-01T05:00:00.000Z", notes: "Old note" });
+    expect(await commitImport([{ row: older, listingId: listing.id }])).toMatchObject({ updated: 0, unchanged: 1 });
+    expect((await prisma.application.findUniqueOrThrow({ where: { id: before.id } })).notes).toBe("Referred by Sam");
+  });
+
+  it("does the same for a role with no listing", async () => {
+    await commitImport([{ row: row({ track: "FULL_TIME" }), listingId: null }]);
+    const again = row({ track: "FULL_TIME", notes: "Onsite in May" });
+    expect(await commitImport([{ row: again, listingId: null }])).toMatchObject({ manual: 0, updated: 1 });
+    expect((await prisma.application.findFirstOrThrow()).notes).toBe("Onsite in May");
+  });
 
   it("links a confirmed match and starts the status timeline", async () => {
     const listing = await seedListing();

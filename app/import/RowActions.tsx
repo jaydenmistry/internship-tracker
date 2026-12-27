@@ -33,7 +33,7 @@ export default function RowActions({ row, decision, onSet }: Props) {
   function runSearch(term: string) {
     if (term.trim().length < 2) return;
     startTransition(async () => {
-      const result = await searchCatalog(term.trim());
+      const result = await searchCatalog({ query: term.trim(), track: row.row.track });
       if (result.ok) {
         setHits(result.hits.map(hitToCandidate));
         setSearchError(null);

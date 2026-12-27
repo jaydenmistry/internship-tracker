@@ -7,6 +7,7 @@ import { scoreListing, SCORING_ENGINE_VERSION, type ScoringInput } from "@/lib/s
 import { assessmentKey, assessPosting, createScoringClient, type AssessOptions, type LlmClient } from "@/lib/scoring/llm";
 import { DraftClientError, isAccountProblem } from "@/lib/claude/draftClient";
 import { withDraftSlot } from "@/lib/claude/slots";
+import { DEFAULT_TRACK, takingTurns, TRACK_LABELS, TRACKS, type Track } from "@/lib/tracks";
 
 /**
  * Persistence + orchestration around the pure scoring engine.
@@ -19,6 +20,9 @@ import { withDraftSlot } from "@/lib/claude/slots";
  * on request (assessOneListing), or to replace assessments made by an earlier
  * model or prompt, on request too (requestReread). Before either stage, Claude
  * rates companies it hasn't seen (lib/scoring/company.ts).
+ *
+ * Internships and full-time roles go through together, each with its own
+ * settings and prompt, and are ranked apart.
  */
 
 /** The orchestration knobs the engine's config exposes — one place to adapt. */
@@ -33,12 +37,14 @@ export interface OrchestrationSettings {
 export function orchestrationSettings(
   config: ScoringConfig,
   privateCandidate: readonly string[] = [],
+  track: Track = DEFAULT_TRACK,
 ): OrchestrationSettings {
   return {
     detailFetchMin: config.thresholds.detailFetchMin,
     llmMin: config.thresholds.llmMin,
     llmEnabled: config.llm.enabled,
     llmOptions: {
+      track,
       model: config.llm.model,
       effort: config.llm.effort,
       candidate: [...config.llm.candidate, ...privateCandidate],
@@ -47,6 +53,19 @@ export function orchestrationSettings(
       maxRationaleChars: config.llm.maxRationaleChars,
       maxTokens: config.llm.maxTokens,
     },
+  };
+}
+
+/** Every track's settings, from one loaded config. */
+export type TrackSettings = Record<Track, OrchestrationSettings>;
+
+export function trackSettings(
+  configs: Record<Track, ScoringConfig>,
+  privateCandidate: readonly string[] = [],
+): TrackSettings {
+  return {
+    INTERNSHIP: orchestrationSettings(configs.INTERNSHIP, privateCandidate, "INTERNSHIP"),
+    FULL_TIME: orchestrationSettings(configs.FULL_TIME, privateCandidate, "FULL_TIME"),
   };
 }
 
@@ -63,7 +82,7 @@ export interface RescoreOptions {
   /** Hard cap on Claude calls per run. */
   maxLlmCalls?: number;
   /**
-   * Recompute global ranks at the end (default true). The provisional pass of
+   * Recompute ranks at the end (default true). The provisional pass of
    * a cycle sets this false: ranking half-scored listings would report movement
    * that the final pass immediately undoes.
    */
@@ -76,7 +95,7 @@ export interface RescoreSummary {
   disqualified: number;
   /** Rows whose scoring threw; skipped so one bad listing can't abort a run. */
   failed: number;
-  /** Listings whose global rank changed in this run. */
+  /** Listings whose rank changed in this run. */
   ranked: number;
   llmCacheHits: number;
   llmCalls: number;
@@ -106,6 +125,7 @@ export function positiveNumberFromEnv(name: string, fallback: number): number {
 
 const LISTING_SELECT = {
   id: true,
+  track: true,
   title: true,
   category: true,
   postingText: true,
@@ -125,6 +145,7 @@ const LISTING_SELECT = {
 
 type ListingRow = {
   id: string;
+  track: Track;
   title: string;
   category: string | null;
   postingText: string | null;
@@ -221,6 +242,8 @@ function stageOneData(
     finalScore: result.ruleScore,
     llmAdjustment: null,
     scoreBreakdown: result.breakdown,
+    payHourly: result.payHourly,
+    minYears: result.minYears,
     disqualified: result.disqualified,
     disqualifyReasons: result.disqualifyReasons,
     scoredAt: now,
@@ -235,7 +258,7 @@ function currentConfigHash(configHash: string): string {
 
 /** Stage 1: deterministic scoring for every listing that needs it. */
 async function runStageOne(
-  config: ScoringConfig,
+  configs: Record<Track, ScoringConfig>,
   configHash: string,
   now: Date,
   batchSize: number,
@@ -285,7 +308,7 @@ async function runStageOne(
     for (const row of batch) {
       let result;
       try {
-        result = scoreListing(toScoringInput(row), config, now);
+        result = scoreListing(toScoringInput(row), configs[row.track], now);
       } catch (err) {
         // One pathological listing must not abort the whole pass.
         failed += 1;
@@ -307,6 +330,7 @@ async function runStageOne(
 
 type StageTwoListing = {
   id: string;
+  track: Track;
   title: string;
   postingTextHash: string | null;
   ruleScore: number | null;
@@ -316,6 +340,7 @@ type StageTwoListing = {
 
 const STAGE_TWO_SELECT = {
   id: true,
+  track: true,
   title: true,
   postingTextHash: true,
   ruleScore: true,
@@ -389,17 +414,22 @@ const REREAD_KEY = "scoring.reread";
  * Ask for every assessment made by an earlier model or prompt to be replaced.
  * Nothing does this by itself: it costs a call per posting, on the user's plan.
  * Remembered in the database, so runs that stop at the call cap or the plan's
- * limit carry on in the next one. The request is for the prompt as it is now:
- * editing it again cancels what's left, and needs a new request.
+ * limit carry on in the next one. The request is for the prompts as they are
+ * now: editing either again cancels what's left, and needs a new request.
  */
 export async function requestReread(now: Date = new Date()): Promise<void> {
-  const { config } = loadScoringConfig();
-  const promptKey = assessmentKey(orchestrationSettings(config, loadPrivateCandidate()).llmOptions);
+  const { configs } = loadScoringConfig();
+  const promptKey = rereadKey(trackSettings(configs, loadPrivateCandidate()));
   const value = { requestedAt: now.toISOString(), promptKey };
   await prisma.setting.upsert({ where: { key: REREAD_KEY }, create: { key: REREAD_KEY, value }, update: { value } });
 }
 
-/** The request that applies to this prompt, if there is one. */
+/** Both tracks' questions in one key. */
+function rereadKey(settings: TrackSettings): string {
+  return TRACKS.map((track) => assessmentKey(settings[track].llmOptions)).join("+");
+}
+
+/** The request that applies to these prompts, if there is one. */
 async function pendingReread(promptKey: string): Promise<{ requestedAt: string } | null> {
   const row = await prisma.setting.findUnique({ where: { key: REREAD_KEY } });
   const request = row?.value as { requestedAt?: unknown; promptKey?: unknown } | null | undefined;
@@ -424,8 +454,10 @@ type StageTwoSummary = Pick<
  *
  * Saved assessments go back on first, so a long run never leaves a posting on
  * its bare rule score. Then new postings, then a re-read with whatever calls are
- * left, each best postings first. An old assessment stays in use until its
- * replacement lands, and for good if Claude never gives a usable one.
+ * left, each best postings first, internships and full-time roles in turn: a
+ * thousand new roles on one side mustn't keep the other's waiting. An old
+ * assessment stays in use until its replacement lands, and for good if Claude
+ * never gives a usable one.
  *
  * When Claude itself is unavailable (plan limit, bad token, no network) new
  * calls stop for the rest of the run: each one starts a Claude Code process
@@ -433,7 +465,7 @@ type StageTwoSummary = Pick<
  * listings left over are picked up by the next run.
  */
 async function runStageTwo(
-  settings: OrchestrationSettings,
+  settings: TrackSettings,
   now: Date,
   client: LlmClient | undefined,
   limits: { maxCalls: number; maxCandidates: number; reread: boolean },
@@ -461,7 +493,14 @@ async function runStageTwo(
     try {
       // Counted against the cap whenever the call returned: assessAndCache
       // swallows a failed cache write, so a call can't slip past it.
-      const { adjustment } = await assessAndCache(listing, row.postingText, caller, settings, new Date(), log);
+      const { adjustment } = await assessAndCache(
+        listing,
+        row.postingText,
+        caller,
+        settings[listing.track],
+        new Date(),
+        log,
+      );
       llmCalls += 1;
       failedInARow = 0;
       unusableInARow = 0;
@@ -497,23 +536,34 @@ async function runStageTwo(
 
   // postingText (up to 20KB/row) is deliberately NOT selected here: most
   // candidates are cache hits and never need it. It's fetched per cache miss.
-  const candidates = await prisma.listing.findMany({
-    where: {
-      disqualified: false,
-      dismissed: false,
-      likelyClosed: false,
-      OR: [{ ruleScore: { gte: settings.llmMin } }, { assessments: { some: {} } }],
-      // Stage 2 never runs without posting text — a title alone says too
-      // little to spend a call on.
-      postingText: { not: null },
-      postingTextHash: { not: null },
-    },
-    select: STAGE_TWO_SELECT,
-    orderBy: { ruleScore: "desc" },
-    take: limits.maxCandidates,
-  });
+  // The limit is per track: a shared one would drop the lower-scored
+  // internships as full-time roles come in, and with them the adjustments
+  // stage 1 has just cleared.
+  const candidates: StageTwoListing[] = [];
+  for (const track of TRACKS) {
+    const found = await prisma.listing.findMany({
+      where: {
+        track,
+        disqualified: false,
+        dismissed: false,
+        likelyClosed: false,
+        OR: [{ ruleScore: { gte: settings[track].llmMin } }, { assessments: { some: {} } }],
+        // Stage 2 never runs without posting text — a title alone says too
+        // little to spend a call on.
+        postingText: { not: null },
+        postingTextHash: { not: null },
+      },
+      select: STAGE_TWO_SELECT,
+      orderBy: { ruleScore: "desc" },
+      take: limits.maxCandidates,
+    });
+    if (found.length === limits.maxCandidates) {
+      log(`[scoring] stage 2 looked at the best ${found.length} ${TRACK_LABELS[track].toLowerCase()} only (LLM_MAX_CANDIDATES_PER_RUN)`);
+    }
+    candidates.push(...found);
+  }
 
-  const key = assessmentKey(settings.llmOptions);
+  const keys = Object.fromEntries(TRACKS.map((track) => [track, assessmentKey(settings[track].llmOptions)]));
   const unread: StageTwoListing[] = [];
   const stale: StageTwoListing[] = [];
   for (const listing of candidates) {
@@ -522,14 +572,14 @@ async function runStageTwo(
     });
     if (cached) {
       llmCacheHits += 1;
-      if (cached.promptKey !== key) stale.push(listing);
+      if (cached.promptKey !== keys[listing.track]) stale.push(listing);
       await apply(listing, cached.adjustment);
-    } else if ((listing.ruleScore ?? 0) >= settings.llmMin) {
+    } else if ((listing.ruleScore ?? 0) >= settings[listing.track].llmMin) {
       unread.push(listing);
     }
   }
 
-  for (const listing of unread) {
+  for (const listing of takingTurns(unread)) {
     if (!canCall()) break;
     const adjustment = await assess(listing);
     if (adjustment !== null) await apply(listing, adjustment);
@@ -537,7 +587,7 @@ async function runStageTwo(
 
   let tried = 0;
   if (limits.reread) {
-    for (const listing of stale) {
+    for (const listing of takingTurns(stale)) {
       if (!canCall()) break;
       const adjustment = await assess(listing);
       // The call that ends the run (a plan limit, say) didn't try this posting.
@@ -579,19 +629,19 @@ export async function assessOneListing(
 ): Promise<AssessOneResult> {
   const now = opts.now ?? new Date();
   const log = opts.log ?? ((m: string) => console.log(m));
-  const { config, hash } = loadScoringConfig();
-  const settings = orchestrationSettings(config, loadPrivateCandidate());
-  if (!settings.llmEnabled) {
-    return { ok: false, reason: "disabled", message: "The Claude pass is turned off (llm.enabled in config/scoring.json)." };
-  }
-
+  const { configs, hash } = loadScoringConfig();
   const row = await prisma.listing.findUnique({
     where: { id: listingId },
     select: { ...LISTING_SELECT, llmAdjustment: true },
   });
   if (!row) return { ok: false, reason: "not_found", message: "That listing no longer exists." };
 
-  const scored = scoreListing(toScoringInput(row), config, now);
+  const settings = trackSettings(configs, loadPrivateCandidate())[row.track];
+  if (!settings.llmEnabled) {
+    return { ok: false, reason: "disabled", message: "The Claude pass is turned off (llm.enabled in config/scoring.json)." };
+  }
+
+  const scored = scoreListing(toScoringInput(row), configs[row.track], now);
   await prisma.listing.update({
     where: { id: row.id },
     data: stageOneData(scored, currentConfigHash(hash), now),
@@ -664,13 +714,14 @@ export async function rescoreListings(opts: RescoreOptions = {}): Promise<Rescor
   // Read + hash the config on every run: editing weights needs no restart.
   // The engine version is folded in so a scoring-logic change also invalidates
   // stored scores — the config hash alone would not notice a code deploy.
-  const { config, hash: configHash } = loadScoringConfig();
+  const { configs, hash: configHash } = loadScoringConfig();
   const hash = currentConfigHash(configHash);
-  const settings = orchestrationSettings(config, loadPrivateCandidate());
+  const settings = trackSettings(configs, loadPrivateCandidate());
   log(`[scoring] config hash ${hash.slice(0, 15)}`);
 
-  const useLlm = !opts.skipLlm && settings.llmEnabled;
-  const reread = useLlm ? await pendingReread(assessmentKey(settings.llmOptions)) : null;
+  // One switch for both: it's about the plan, not about either search.
+  const useLlm = !opts.skipLlm && settings.INTERNSHIP.llmEnabled;
+  const reread = useLlm ? await pendingReread(rereadKey(settings)) : null;
   let client = useLlm ? opts.llmClient : undefined;
   if (useLlm && !client) {
     try {
@@ -682,9 +733,9 @@ export async function rescoreListings(opts: RescoreOptions = {}): Promise<Rescor
   }
 
   // Before stage 1, which turns the ratings into points.
-  if (client) await rateNewCompanies({ client, llm: settings.llmOptions, log, redo: reread !== null });
+  if (client) await rateNewCompanies({ client, llm: settings.INTERNSHIP.llmOptions, log, redo: reread !== null });
 
-  const stageOne = await runStageOne(config, hash, now, batchSize, opts.force ?? false, log);
+  const stageOne = await runStageOne(configs, hash, now, batchSize, opts.force ?? false, log);
 
   let stageTwo: Omit<StageTwoSummary, "rereadFinished"> = {
     llmCacheHits: 0,
@@ -738,8 +789,9 @@ export function qualifiedListingTable(): string {
 }
 
 /**
- * Assigns each non-disqualified listing its global position by score, so every
- * reader agrees on rank instead of deriving it from whatever order they loaded.
+ * Assigns each non-disqualified listing its position by score within its track,
+ * so every reader agrees on rank instead of deriving it from whatever order
+ * they loaded.
  *
  * The first two statements only touch rows whose rank actually changes (`IS
  * DISTINCT FROM`), which is what keeps `previousRank`/`rankChangedAt`
@@ -767,6 +819,7 @@ export async function recomputeRanks(now: Date): Promise<number> {
   const moved = await prisma.$executeRawUnsafe(
     `WITH ranked AS (
        SELECT id, row_number() OVER (
+         PARTITION BY "track"
          ORDER BY "finalScore" DESC NULLS LAST, "firstSeen" DESC, id ASC
        ) AS rn
        FROM ${table}
