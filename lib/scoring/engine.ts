@@ -8,6 +8,7 @@
  * `config/scoring.json`; nothing scoring-related is hardcoded here.
  */
 
+import { deriveCountries } from "@/lib/ingestion/countries";
 import { COMPONENT_NAMES, type ComponentName, type ScoringConfig } from "@/lib/scoring/config";
 import { parseExperience, type Experience } from "@/lib/scoring/experience";
 import { parsePay, type Pay } from "@/lib/scoring/pay";
@@ -19,7 +20,7 @@ import { parsePay, type Pay } from "@/lib/scoring/pay";
  * on its old score. (Forgetting to bump is not fatal — the time-based
  * staleness window in rescore.ts re-scores everything within a day anyway.)
  */
-export const SCORING_ENGINE_VERSION = 6;
+export const SCORING_ENGINE_VERSION = 7;
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -236,7 +237,11 @@ function scoreLocation(input: ScoringInput, config: ScoringConfig): ComponentSco
 
   const candidates: Array<{ fraction: number; evidence: string }> = [];
 
-  if (input.remote && (hasUs || unknownCountry)) {
+  // Some sources only say it in the place's name: "Remote in USA".
+  const remote =
+    (input.remote && (hasUs || unknownCountry)) ||
+    input.locations.some((l) => /\bremote\b/i.test(l) && deriveCountries([l], true).some((c) => usCodes.has(c)));
+  if (remote) {
     candidates.push({ fraction: cfg.remote.fraction, evidence: cfg.remote.label });
   }
 
@@ -311,18 +316,26 @@ function scoreDeadlineUrgency(
 
 const WORK_HOURS_PER_YEAR = 2080;
 
+/** "$45/hr" or "$95,000 a year", whichever the track's config asks for. */
+function payText(hourly: number, cfg: ScoringConfig["pay"]): string {
+  if (cfg.shownPer !== "year") return `$${Math.round(hourly)}/hr`;
+  return `$${(Math.round((hourly * WORK_HOURS_PER_YEAR) / 1000) * 1000).toLocaleString("en-US")} a year`;
+}
+
+/** By the top of the range, so a posting is out only when no offer it could make is enough. */
+function payReason(pay: Pay | null, config: ScoringConfig): string | null {
+  const floor = config.pay.ruledOutBelow;
+  return floor !== undefined && pay !== null && pay.highest < floor ? `pays under ${payText(floor, config.pay)}` : null;
+}
+
 function scorePay(pay: Pay | null, config: ScoringConfig): ComponentScore {
   const cfg = config.pay;
   if (pay === null) {
     return component(cfg.missingFraction * cfg.maxPoints, cfg.maxPoints, [cfg.missingLabel]);
   }
   const fraction = (pay.hourly - cfg.hourlyAtZero) / (cfg.hourlyAtFull - cfg.hourlyAtZero);
-  const amount =
-    cfg.shownPer === "year"
-      ? `$${(Math.round((pay.hourly * WORK_HOURS_PER_YEAR) / 1000) * 1000).toLocaleString("en-US")} a year`
-      : `$${Math.round(pay.hourly)}/hr`;
   return component(Math.max(0, Math.min(1, fraction)) * cfg.maxPoints, cfg.maxPoints, [
-    `about ${amount} (${quote(pay.matched)})`,
+    `about ${payText(pay.hourly, cfg)} (${quote(pay.matched)})`,
   ]);
 }
 
@@ -462,6 +475,8 @@ export function scoreListing(
   ];
   const yearsReason = experienceReason(input, experience, config);
   if (yearsReason) disqualifyReasons.push(yearsReason);
+  const tooLittle = payReason(pay, config);
+  if (tooLittle) disqualifyReasons.push(tooLittle);
   const authReason = workAuthorizationReason(input, config);
   if (authReason) disqualifyReasons.push(authReason);
   if (input.likelyClosed) disqualifyReasons.push(config.disqualifiers.closed.reason);

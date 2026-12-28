@@ -17,6 +17,7 @@ import {
   normalizeTitle,
   withoutZeroBytes,
 } from "@/lib/ingestion/normalize";
+import { GONE_AFTER_DAYS, recheckPostings } from "@/lib/ingestion/recheck";
 import { boardFromUrl, boardKey } from "@/lib/ingestion/boards/feeds";
 import { deriveCountries } from "@/lib/ingestion/countries";
 import { decideMerge, type MergeCandidate } from "@/lib/ingestion/dedupe";
@@ -45,6 +46,8 @@ export interface PipelineOptions {
    * threshold in here; the default targets current-term software listings.
    */
   detailSelector?: (listing: DetailCandidate) => boolean;
+  /** Injected for tests; the per-site rate limit awaits it. */
+  sleep?: (ms: number) => Promise<void>;
 }
 
 /** Narrow field set handed to the detail-stage selector (perf: no postingText). */
@@ -540,17 +543,21 @@ async function runAdapter(
  * Listings whose every source row is inactive or unseen this run → likelyClosed.
  * Rows from an `unsure` source (it failed, or some of its items did) count as
  * seen: an outage must not close that source's catalog, and must not keep the
- * other sources' closed listings open either.
+ * other sources' closed listings open either. One from a source that shows only
+ * its newest (`partial`) counts for as long as its own page was up recently.
  * Clearing scoringConfigHash is what makes the "posting closed" disqualifier
  * actually fire: without it a listing that closes after being scored would keep
  * its score and stay visible forever.
  */
-async function markLikelyClosed(runStart: Date, unsure: string[]): Promise<number> {
+async function markLikelyClosed(runStart: Date, unsure: string[], partial: string[]): Promise<number> {
+  const recently = new Date(runStart.getTime() - GONE_AFTER_DAYS * 24 * 60 * 60 * 1000);
+  const there = [
+    { lastSeen: { gte: runStart } },
+    { source: { in: unsure } },
+    { source: { in: partial }, lastSeen: { gte: recently } },
+  ];
   const result = await prisma.listing.updateMany({
-    where: {
-      likelyClosed: false,
-      sources: { none: { active: true, OR: [{ lastSeen: { gte: runStart } }, { source: { in: unsure } }] } },
-    },
+    where: { likelyClosed: false, sources: { none: { active: true, OR: there } } },
     data: { likelyClosed: true, scoringConfigHash: null },
   });
   return result.count;
@@ -620,8 +627,8 @@ function siteOfUrl(url: string): string {
 }
 
 /**
- * How a site that answers HTTP 429 is treated. Workday turns away up to half of
- * what it's asked, the same company saying yes, no and yes again within a
+ * How a site that answers HTTP 429 is treated. Workday turns away half or more
+ * of what it's asked, the same company saying yes, no and yes again within a
  * minute, so one refusal says little: each one in a row doubles the wait before
  * the next request, and only a long streak ends the site's turn. The run has to
  * end within the hour as well, so no site gets more than a quarter of one.
@@ -862,9 +869,11 @@ export async function runIngestion(opts: PipelineOptions = {}): Promise<RunSumma
   }
 
   const sure = new Set(sources.filter((s) => s.ok && s.itemsFailed === 0).map((s) => s.source));
+  await recheckPostings(selected, now, detailContext(now, fetchImpl, log, opts.sleep), log);
   const likelyClosed = await markLikelyClosed(
     now,
     registry.map((a) => a.id).filter((id) => !sure.has(id)),
+    registry.filter((a) => a.stillOpen).map((a) => a.id),
   );
 
   let detail = { fetched: 0, errors: 0 };

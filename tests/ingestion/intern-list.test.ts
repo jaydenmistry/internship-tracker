@@ -304,3 +304,34 @@ describe("internListAdapter.fetch", () => {
     expect(calls).toEqual([SHELL_URL]);
   });
 });
+
+describe("internListAdapter.stillOpen", () => {
+  const page = (jobResult: unknown) => minisitePage({ props: { pageProps: { dataSource: { jobResult } } } });
+  const ask = (body: string, status = 200) =>
+    internListAdapter.stillOpen!("https://jobright.ai/jobs/info/abc", {
+      fetch: (async (input: unknown) =>
+        String(input).endsWith("/robots.txt") ? new Response("", { status: 404 }) : new Response(body, { status })) as typeof fetch,
+      userAgent: "test",
+      now: new Date("2026-12-28T12:00:00Z"),
+      log: () => {},
+      sleep: async () => {},
+      robotsCache: new Map(),
+      urlCache: new Map(),
+    });
+
+  it("goes by the flag on the role's own page", async () => {
+    expect(await ask(page({ isDeleted: false, jobTitle: "Intern" }))).toBe(true);
+    expect(await ask(page({ isDeleted: true, jobTitle: "Intern" }))).toBe(false);
+    expect(await ask("gone", 404)).toBe(false);
+  });
+
+  it("doesn't guess when the page won't say", async () => {
+    expect(await ask(page({ jobTitle: "Intern" }))).toBeNull();
+    expect(await ask("slow down", 429)).toBeNull();
+    await expect(ask("<html></html>")).rejects.toThrow(/__NEXT_DATA__/);
+  });
+
+  it("never asks jobright's API", async () => {
+    await expect(internListAdapter.stillOpen!("https://jobright.ai/api/job", {} as never)).rejects.toThrow(/disallows/);
+  });
+});

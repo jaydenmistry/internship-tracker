@@ -223,6 +223,97 @@ describe.skipIf(!hasDb)("ingestion pipeline (integration)", () => {
     });
   });
 
+  describe("a source that shows only its newest postings", () => {
+    const T0 = new Date("2026-12-01T06:00:00Z");
+    const after = (hours: number) => new Date(T0.getTime() + hours * 60 * 60 * 1000);
+    const DAY = 24;
+    /** What each posting's own page would say; anything not here is still up. */
+    let pages: Record<string, boolean | null>;
+    let asked: string[];
+    const newest = (...shown: NormalizedListing[]): SourceAdapter => ({
+      ...fakeAdapter("newest", shown),
+      stillOpen: async (url) => {
+        asked.push(url.split("/").at(-1)!);
+        const answer = pages[url.split("/").at(-1)!];
+        return answer === undefined ? true : answer;
+      },
+    });
+    const role = (id: string, over: Partial<NormalizedListing> = {}) =>
+      listing({ source: "newest", sourceUid: id, company: `Co ${id}`, url: `https://list.example.com/${id}`, ...over });
+    const run = (now: Date, ...adapters: SourceAdapter[]) =>
+      runIngestion({ adapterOverride: adapters, now, skipDetail: true, log: quiet, sleep: async () => {} });
+    const state = async (id: string) =>
+      (await prisma.listing.findFirstOrThrow({ where: { url: { endsWith: `/${id}` } } })).likelyClosed ? "closed" : "open";
+
+    beforeEach(() => {
+      pages = {};
+      asked = [];
+    });
+
+    it("keeps a role that dropped off it, until the role's own page says it has closed", async () => {
+      await run(T0, newest(role("a")));
+      await run(after(1), newest(role("b")));
+      expect(asked).toEqual([]);
+      expect(await state("a")).toBe("open");
+
+      await run(after(21), newest(role("b")));
+      expect(asked).toEqual(["a"]);
+      expect(await state("a")).toBe("open");
+      // The answer holds for a day.
+      await run(after(30), newest(role("b")));
+      expect(asked).toEqual(["a"]);
+
+      pages.a = false;
+      await run(after(42), newest(role("b")));
+      expect(await state("a")).toBe("closed");
+      await run(after(80), newest(role("b")));
+      expect(asked.filter((id) => id === "a")).toHaveLength(2);
+    });
+
+    it("brings back roles that were marked closed only for dropping off", async () => {
+      await run(T0, newest(role("up"), role("down"), role("phd")));
+      const closed = (reasons: string[]) => ({ likelyClosed: true, disqualified: true, disqualifyReasons: reasons, scoringConfigHash: "x" });
+      await prisma.listing.updateMany({ data: closed(["posting likely closed"]) });
+      await prisma.listing.updateMany({ where: { url: { endsWith: "/phd" } }, data: closed(["for PhD students", "posting likely closed"]) });
+      pages.down = false;
+      await run(after(2 * DAY), newest(role("new")));
+      expect(await state("up")).toBe("open");
+      // Scored again, so "posting likely closed" comes off it.
+      expect((await prisma.listing.findFirstOrThrow({ where: { url: { endsWith: "/up" } } })).scoringConfigHash).toBeNull();
+      expect(await state("down")).toBe("closed");
+      // Ruled out either way: not worth a request.
+      expect(asked.sort()).toEqual(["down", "up"]);
+      expect(await state("phd")).toBe("closed");
+    });
+
+    it("lets go of a role nobody asks about, and of one whose page never answers", async () => {
+      await run(T0, newest(role("ruled-out"), role("silent")));
+      await prisma.listing.updateMany({ where: { url: { endsWith: "/ruled-out" } }, data: { disqualified: true } });
+      pages.silent = null;
+      await run(after(3 * DAY), newest(role("new")));
+      expect([await state("ruled-out"), await state("silent")]).toEqual(["open", "open"]);
+      await run(after(8 * DAY), newest(role("new")));
+      expect([await state("ruled-out"), await state("silent")]).toEqual(["closed", "closed"]);
+      expect(asked).not.toContain("ruled-out");
+    });
+
+    it("doesn't ask when another list still has the role, or when the user cleared it", async () => {
+      const elsewhere = fakeAdapter("fake-a", [listing({ company: "Co both", url: "https://jobs.example.com/both" })]);
+      await run(T0, newest(role("both"), role("cleared")), elsewhere);
+      await prisma.listing.updateMany({ where: { url: { endsWith: "/cleared" } }, data: { dismissed: true } });
+      await run(after(2 * DAY), newest(role("new")), elsewhere);
+      expect(asked).toEqual([]);
+    });
+
+    it("gives up for the run when page after page won't say", async () => {
+      const many = Array.from({ length: 9 }, (_, i) => role(`r${i}`));
+      for (const r of many) pages[r.sourceUid] = null;
+      await run(T0, newest(...many));
+      await run(after(2 * DAY), newest(role("new")));
+      expect(asked).toHaveLength(5);
+    });
+  });
+
   it("never adds a posting that had already closed, but still follows one it knows", async () => {
     const adapter = (active: boolean) => fakeAdapter("fake-a", [listing({ active })]);
     const first = await runIngestion({ adapterOverride: [adapter(false)], skipDetail: true, log: quiet });

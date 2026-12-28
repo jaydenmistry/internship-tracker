@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { DetailContext } from "@/lib/ingestion/detail/index";
 import { TRACKS } from "@/lib/tracks";
 
 /**
@@ -91,6 +92,13 @@ export interface SourceAdapter {
    * BEFORE parsing so parser breakage stays debuggable).
    */
   fetch(ctx: FetchContext): Promise<AdapterResult>;
+  /**
+   * Only for a source that shows just its newest postings, where dropping off
+   * the page means nothing: asks a posting's own page whether it's still up,
+   * null when that doesn't say. Its listings then stay open until this answers
+   * no (lib/ingestion/recheck.ts).
+   */
+  stillOpen?(url: string, ctx: DetailContext): Promise<boolean | null>;
 }
 
 export interface AdapterResult {

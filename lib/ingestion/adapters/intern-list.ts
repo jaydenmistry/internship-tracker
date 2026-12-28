@@ -1,5 +1,6 @@
 import * as cheerio from "cheerio";
 import { z } from "zod";
+import { politeFetch } from "@/lib/ingestion/detail/net";
 import { trackOf } from "@/lib/tracks";
 import {
   NormalizedListingSchema,
@@ -69,6 +70,13 @@ const NextDataSchema = z.object({
       initialJobs: z.array(z.unknown()),
       initialTotal: z.number().optional(),
     }),
+  }),
+});
+
+/** A job's own page: whether jobright has taken it down. */
+const JobPageSchema = z.object({
+  props: z.object({
+    pageProps: z.object({ dataSource: z.object({ jobResult: z.object({ isDeleted: z.boolean() }) }) }),
   }),
 });
 
@@ -210,6 +218,16 @@ export const internListAdapter: SourceAdapter = {
   displayName: "Intern List (SWE)",
 
   normalizeRecord: (raw) => normalizeInternListRecord(raw),
+
+  async stillOpen(url, ctx) {
+    assertAllowedUrl(url);
+    const response = await politeFetch(url, ctx);
+    const html = await response.text();
+    if (response.status === 404 || response.status === 410) return false;
+    if (!response.ok) return null;
+    const page = JobPageSchema.safeParse(extractNextData(html));
+    return page.success ? !page.data.props.pageProps.dataSource.jobResult.isDeleted : null;
+  },
 
   async fetch(ctx: FetchContext): Promise<AdapterResult> {
     const shellHtml = await fetchPage(ctx, CATEGORY_PAGE_URL);

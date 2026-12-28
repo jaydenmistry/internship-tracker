@@ -293,6 +293,12 @@ describe("location", () => {
     ["Atlanta", { locations: ["Atlanta, GA"], countries: ["US"] }, 1.0],
     ["Atlanta suburb", { locations: ["Alpharetta, GA"], countries: ["US"] }, 1.0],
     ["US remote", { locations: [], countries: ["US"], remote: true }, 1.0],
+    // Simplify says it only in the place's name.
+    ["US remote, by name", { locations: ["Remote in USA"], countries: ["US"] }, 1.0],
+    ["remote abroad, by name, beside a US office", { locations: ["Remote in UK", "Louisville, KY"], countries: ["UK", "US"] }, 0.5],
+    ["hub — SF", { locations: ["SF"], countries: ["US"] }, 0.8],
+    ["hub — LA", { locations: ["LA"], countries: ["US"] }, 0.8],
+    ["Louisiana isn't LA", { locations: ["Baton Rouge, LA"], countries: ["US"] }, 0.5],
     ["hub — NYC", { locations: ["New York, NY"], countries: ["US"] }, 0.8],
     ["hub — Bay Area", { locations: ["Mountain View, CA"], countries: ["US"] }, 0.8],
     ["hub — Seattle", { locations: ["Seattle, WA"], countries: ["US"] }, 0.8],
@@ -953,12 +959,32 @@ describe("full-time roles", () => {
 
   it("puts salaries on a yearly scale, and remembers what it read", () => {
     const at = (salary: string) => role({ salary }).breakdown.pay;
-    expect(at("$80,000 a year").points).toBeCloseTo(0, 0);
-    expect(at("$130,000 a year").points).toBeCloseTo(50, 0);
+    expect(at("$120,000 a year").points).toBeCloseTo(0, 0);
+    // Pay that isn't stated is worth the same as $150,000.
+    expect(at("$150,000 a year").points).toBeCloseTo(role().breakdown.pay.points, 0);
     expect(at("$180,000 a year").points).toBeCloseTo(100, 0);
     expect(at("$130,000 a year").evidence[0]).toContain("about $130,000 a year");
     expect(role({ salary: "$130,000 a year" }).payHourly).toBeCloseTo(62.5);
     expect(role().payHourly).toBeNull();
+  });
+
+  it("rules out pay that never reaches $90,000, and ranks $90,000 to $120,000 lower", () => {
+    const reasons = (salary: string) => role({ salary }).disqualifyReasons;
+    expect(reasons("$70,000 - $85,000 a year")).toEqual(["pays under $90,000 a year"]);
+    expect(reasons("$40/hr")).toEqual(["pays under $90,000 a year"]);
+    // The top of the range is what counts, and a figure that is only a start has none.
+    expect(reasons("$70,000 - $95,000 a year")).toEqual([]);
+    expect(reasons("$90,000 a year")).toEqual([]);
+    expect(reasons("Starting at $80,000 a year")).toEqual([]);
+    expect(role({ salary: "$110,000 a year" }).ruleScore).toBeLessThan(role().ruleScore);
+    // Internships have no floor.
+    expect(scoreListing(listing({ salary: "$20/hr" }), config, NOW).disqualified).toBe(false);
+  });
+
+  it("doesn't care where in the US it is", () => {
+    const at = (place: string) => role({ locations: [place], countries: ["US"] }).ruleScore;
+    expect(at("Atlanta, GA")).toBe(at("Louisville, KY"));
+    expect(role({ locations: ["London, UK"], countries: ["UK"] }).disqualifyReasons).toEqual(["outside the US"]);
   });
 
   it("rules out a remote role in another country; for internships it stays in", () => {

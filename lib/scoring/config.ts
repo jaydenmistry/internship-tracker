@@ -134,6 +134,8 @@ export const ScoringConfigSchema = z.object({
       /** Dollars per hour that earn nothing, and that earn the full points; a straight line between. */
       hourlyAtZero: z.number().min(0),
       hourlyAtFull: z.number().positive(),
+      /** A posting whose stated pay never reaches this is ruled out. */
+      ruledOutBelow: z.number().positive().optional(),
       /** How the breakdown says it: "$45/hr" or "$95,000 a year". */
       shownPer: z.enum(["hour", "year"]).optional(),
       missingFraction: FractionSchema,

@@ -24,9 +24,9 @@ const PLAUSIBLE: Record<Unit, [low: number, high: number]> = {
 
 const NUMBER = String.raw`\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?`;
 const AMOUNT_RE = new RegExp(String.raw`\$\s?(${NUMBER})\s?(k\b|m\b|mm\b|b\b|bn\b|million|billion|trillion)?`, "gi");
-/** "/hr", "per hour" and "USD" can sit between the two ends of a range. */
+/** "/hr", "/Yr.", "per hour" and "USD" can sit between the two ends of a range. */
 const MAX_RANGE_GAP = 40;
-const RANGE_GAP_RE = /^\s*(?:usd)?\s*(?:(?:\/|per\s+|an?\s+)\s*(?:hour|hr|month|year|week))?\s*(?:-|–|—|\bto\b|\band\b|\bthrough\b)\s*(?:usd)?\s*$/i;
+const RANGE_GAP_RE = /^\s*(?:usd)?\s*(?:(?:\/|per\s+|an?\s+)\s*(?:hour|hr|month|mo|year|yr|week|wk)\b\.?)?\s*(?:-|–|—|\bto\b|\band\b|\bthrough\b)\s*(?:usd)?\s*$/i;
 /** A second end written without its own dollar sign: "$45-70/hr". */
 const BARE_END_RE = new RegExp(String.raw`^\s*(?:-|–|—)\s*(${NUMBER})\s?(k\b)?`, "i");
 
@@ -39,8 +39,11 @@ const PAY_LABEL_RE = /\b(?:pay|rate|salary|wage|compensation)(?:\s+range)?\s*(?:
 
 /** Money that isn't the wage, by what follows it or leads into it. */
 const EXTRA_AFTER_RE =
-  /^\s*(?:usd\s*)?(?:[\w/-]+\s+){0,3}(?:stipend|bonus|relocation|housing|reimburse\w*|allowance|scholarship|credit|discount|gift|prize|match)/i;
+  /^\s*(?:usd\s*)?(?:[\w/-]+\s+){0,3}(?:stipend|bonus|relocation|housing|reimburse\w*|allowance|scholarship|credit|discount|gift|prize|match|insurance)/i;
 const EXTRA_BEFORE_RE = /\b(?:stipend|bonus|relocation|housing|allowance|scholarship|reimburse\w*)\b[^.$]{0,25}$|\bup\s+to\s*$/i;
+/** "Starting at $80,000", "$80,000+": the least on offer, with no word on the most. */
+const FLOOR_BEFORE_RE = /\b(?:start(?:s|ing)?\s+(?:at|from)|from|at\s+least|minimum(?:\s+of)?|upwards?\s+of|no\s+less\s+than)\s*:?\s*$/i;
+const FLOOR_AFTER_RE = /^\s*\+/;
 const FOREIGN_AFTER_RE = /^[^.$]{0,12}\b(?:cad|gbp|eur|aud|sgd|hkd)\b/i;
 const FOREIGN_BEFORE_RE = /(?:\b(?:ca|c|a|au|hk|sg|s|nz)|cad\s*)$/i;
 const UNPAID_RE = /\bunpaid\s+(?:internship|position|role|opportunity)\b|\b(?:internship|position|role)\s+is\s+unpaid\b/i;
@@ -48,6 +51,8 @@ const UNPAID_RE = /\bunpaid\s+(?:internship|position|role|opportunity)\b|\b(?:in
 export interface Pay {
   /** Dollars per hour: the middle of the range, or of all the ranges listed. */
   hourly: number;
+  /** The most any of those ranges reaches; Infinity when one names only where it starts. */
+  highest: number;
   /** The amount as the posting writes it. */
   matched: string;
 }
@@ -113,20 +118,29 @@ function readPay(text: string): Pay | null {
     const from = low < 1000 && high >= 20_000 ? low * 1000 : low;
     const middle = (from + Math.max(from, high)) / 2;
     const unit = findUnit(middle, before, after);
-    if (unit) found.push({ hourly: middle / HOURS[unit], matched: text.slice(start, end).replace(/\s+/g, " ").trim() });
+    if (unit) {
+      found.push({
+        hourly: middle / HOURS[unit],
+        highest:
+          high === low && (FLOOR_BEFORE_RE.test(before) || FLOOR_AFTER_RE.test(after))
+            ? Infinity
+            : Math.max(from, high) / HOURS[unit],
+        matched: text.slice(start, end).replace(/\s+/g, " ").trim(),
+      });
+    }
   }
   if (found.length === 0) return null;
   // A pay table lists one rate per class year or city; its middle is a fair guess.
   found.sort((a, b) => a.hourly - b.hourly);
-  return found[Math.floor((found.length - 1) / 2)];
+  return { ...found[Math.floor((found.length - 1) / 2)], highest: Math.max(...found.map((p) => p.highest)) };
 }
 
 /** The source's own pay field first; the posting's text when that says nothing. */
 export function parsePay(salary: string | null, postingText: string | null): Pay | null {
   if (salary) {
-    const listed = /unpaid/i.test(salary) ? { hourly: 0, matched: salary } : readPay(`Pay: ${salary}`);
+    const listed = /unpaid/i.test(salary) ? { hourly: 0, highest: 0, matched: salary } : readPay(`Pay: ${salary}`);
     if (listed) return listed;
   }
   if (!postingText) return null;
-  return readPay(postingText) ?? (UNPAID_RE.test(postingText) ? { hourly: 0, matched: "unpaid" } : null);
+  return readPay(postingText) ?? (UNPAID_RE.test(postingText) ? { hourly: 0, highest: 0, matched: "unpaid" } : null);
 }

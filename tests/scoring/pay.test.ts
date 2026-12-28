@@ -75,6 +75,24 @@ describe("parsePay — posting text", () => {
     expect(parsePay(null, null)).toBeNull();
   });
 
+  it("reads a range with the unit after each end", () => {
+    expect(hourly(null, "Pay Range $50,000.00/yr - $70,000.00/yr")).toBe(28.8);
+    expect(hourly(null, "Target Range: $70,304.00 /Yr. - $80,000.00 /Yr")).toBe(36.1);
+  });
+
+  it("knows the most a posting offers, and when it only says where pay starts", () => {
+    const highest = (text: string) => Math.round((parsePay(null, text)?.highest ?? NaN) * 2080);
+    expect(highest("Salary: $70,000 - $95,000 a year")).toBe(95_000);
+    expect(highest("Base salary: Denver $75,000 a year; Long Beach $80,000 a year")).toBe(80_000);
+    expect(highest("Competitive pay starting at $80,000 with a $5,000 sign on bonus")).toBe(Infinity);
+    expect(highest("We expect the salary for this role to start at $60k a year")).toBe(Infinity);
+    expect(highest("Salary: $85,000+ a year")).toBe(Infinity);
+  });
+
+  it("doesn't take a life insurance policy for a salary", () => {
+    expect(hourly(null, "Base pay and equity. 8 paid holidays. $50,000 life insurance policy")).toBeNull();
+  });
+
   it("keeps the posting's own wording", () => {
     expect(parsePay(null, "The pay range is $40.00 -\n $60.00 per hour.")?.matched).toBe("$40.00 - $60.00");
   });

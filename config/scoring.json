@@ -297,6 +297,7 @@
       "label": "major tech hub",
       "patterns": [
         "\\bsan\\s+francisco\\b",
+        "\\bsf\\b",
         "\\bbay\\s+area\\b",
         "\\bpalo\\s+alto\\b",
         "\\bmountain\\s+view\\b",
@@ -316,6 +317,7 @@
         "\\bboston\\b",
         "\\bcambridge,\\s*ma\\b",
         "\\blos\\s+angeles\\b",
+        "^\\s*la\\s*$",
         "\\bsanta\\s+monica\\b",
         "\\bpasadena\\b",
         "\\birvine\\b",
@@ -467,8 +469,8 @@
   },
   "tracks": {
     "FULL_TIME": {
-      "_comment": "What differs for full-time roles. A list here replaces the shared one whole.",
-      "weights": { "experience": 14 },
+      "_comment": "What differs for full-time roles. A list here replaces the shared one whole. Location counts for nothing: anywhere in the US is fine.",
+      "weights": { "experience": 14, "pay": 10, "location": 0 },
       "experience": {
         "_comment": "Years of experience asked for (lib/scoring/experience.ts). About half of a new-grad list is plain 'Software Engineer' roles, and this is what tells the entry-level ones apart.",
         "maxPoints": 100,
@@ -492,9 +494,10 @@
         "missingLabel": "no years of experience stated"
       },
       "pay": {
-        "_comment": "$80,000 to $180,000 a year of base pay, over 2080 hours.",
-        "hourlyAtZero": 38.46,
+        "_comment": "Base pay over 2080 hours: nothing at $120,000 a year or less, everything at $180,000. A role whose range never reaches $90,000 is ruled out.",
+        "hourlyAtZero": 57.69,
         "hourlyAtFull": 86.54,
+        "ruledOutBelow": 43.26,
         "shownPer": "year"
       },
       "disqualifiers": {
@@ -566,11 +569,11 @@
         },
         "workAuthorization": { "remoteExempt": false }
       },
-      "thresholds": { "llmMin": 50 },
+      "thresholds": { "llmMin": 47 },
       "llm": {
         "candidate": [
-          "A computer science student at the University of Georgia (UGA), based in the US and looking for work there.",
-          "They finish their bachelor's in May 2027 and can start full time from June 2027. Until then they are still in school. A posting for Spring 2027 graduates or one for Summer 2027 graduates means them.",
+          "A computer science student at the University of Georgia (UGA), based in the US and happy to live anywhere in it.",
+          "They finish their bachelor's in May 2027 and can start full time from August 2027. Until then they are in school or at a summer internship. A posting for Spring 2027 graduates or one for Summer 2027 graduates means them, and one with a fixed start in June or July 2027 is worth asking about.",
           "They will hold a bachelor's degree then, not a master's or a PhD.",
           "Their experience is internships, coursework and projects: no full-time work yet.",
           "They want a first full-time software engineering job.",

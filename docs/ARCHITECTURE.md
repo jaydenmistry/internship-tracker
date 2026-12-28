@@ -94,8 +94,8 @@ fetched → no text. At one point only 22 of ~2,860 listings had ever been fetch
   them refused. Each site is asked once a second, eight sites at a time.
 - **A refusal (HTTP 429) slows a site down, and only a streak stops it.** Each
   one in a row doubles the wait before the next request, eight end the site's
-  turn, and no site gets more than fifteen minutes. Workday turns away up to half
-  of what it's asked, more or less at random, so an earlier rule of stopping at
+  turn, and no site gets more than fifteen minutes. Workday turns away half or
+  more of what it's asked, more or less at random, so an earlier rule of stopping at
   three gave up within seconds. A refused posting is asked for again after three
   hours; what wasn't reached isn't marked as tried, so the next run
   picks it up. A large batch of Workday postings fills in over several runs.
@@ -131,12 +131,13 @@ Contacts, the weekly goal, streaks, achievements and the heatmap are shared.
   what differs: objects merge key by key, a list or value replaces the shared
   one, and `null` removes it. `loadScoringConfig()` returns both, checked by the
   same schema.
-- What differs for full-time: an `experience` component (below), yearly pay on
-  its own scale, a source saying a master's or PhD is needed rules the role out
+- What differs for full-time: an `experience` component (below), location
+  counting for nothing within the US, yearly pay on its own scale (nothing at
+  $120,000 or less, and out when the range never reaches $90,000), a source saying a master's or PhD is needed rules the role out
   (the bachelor's is all the user holds when a 2027 role starts; Claude catches
   the ones only the text says), so do senior and level II+ titles,
   remote work abroad isn't exempt from the country rule, Claude reads from a rule
-  score of 50, and `llm.candidate` describes a new graduate.
+  score of 47, and `llm.candidate` describes a new graduate.
 - **Years of experience** (`lib/scoring/experience.ts`) are read from the
   posting: the lowest the requirements accept, leaving out preferred
   qualifications, alternatives to a degree, higher levels in the same posting and
@@ -293,6 +294,11 @@ plain string with no foreign key.
   `likelyClosed`. A source that failed, or whose items didn't all save, says
   nothing about what it no longer lists: listings it carries stay open, and the
   pass still closes what the healthy sources dropped (`markLikelyClosed`).
+- **intern-list shows only its newest 50**, so dropping off it means nothing. An
+  adapter with `stillOpen` says so: once a day each of its roles' own pages is
+  asked instead (`recheck.ts`, 400 a run), and only that closes it. Ones already
+  marked closed are asked about too, up to 30 days back. A role with no answer
+  for a week closes, which is also how ruled-out ones leave: nobody asks for those.
 - **A posting that's already closed the first time it's seen isn't added.** The
   Simplify files keep years of closed roles.
 - `countries` comes from the location text (`lib/ingestion/countries.ts`): a US
@@ -882,6 +888,7 @@ lib/
     terms.ts               the internship terms that are kept
     new-grad.ts            pure: is this title software, and is it for new grads
     countries.ts           pure: location text → country codes
+    recheck.ts             asks a role's own page, for a source that shows only its newest
     normalize.ts           company/title/location normalization, dedupKey, req ids
     dedupe.ts              merge decision + hard guard
     pipeline.ts            ingest, upsert, likely-closed, detail stage, pruning
