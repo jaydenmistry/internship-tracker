@@ -8,6 +8,7 @@ import {
 } from "@/lib/ingestion/adapters/intern-list";
 import {
   NormalizedListingSchema,
+  SiteRefusedError,
   type FetchContext,
 } from "@/lib/ingestion/adapters/types";
 
@@ -307,10 +308,12 @@ describe("internListAdapter.fetch", () => {
 
 describe("internListAdapter.stillOpen", () => {
   const page = (jobResult: unknown) => minisitePage({ props: { pageProps: { dataSource: { jobResult } } } });
-  const ask = (body: string, status = 200) =>
+  const ask = (body: string, status = 200, landedOn = "https://jobright.ai/jobs/info/abc") =>
     internListAdapter.stillOpen!("https://jobright.ai/jobs/info/abc", {
-      fetch: (async (input: unknown) =>
-        String(input).endsWith("/robots.txt") ? new Response("", { status: 404 }) : new Response(body, { status })) as typeof fetch,
+      fetch: (async (input: unknown) => {
+        if (String(input).endsWith("/robots.txt")) return new Response("", { status: 404 });
+        return Object.defineProperty(new Response(body, { status }), "url", { value: landedOn });
+      }) as typeof fetch,
       userAgent: "test",
       now: new Date("2026-12-28T12:00:00Z"),
       log: () => {},
@@ -327,8 +330,14 @@ describe("internListAdapter.stillOpen", () => {
 
   it("doesn't guess when the page won't say", async () => {
     expect(await ask(page({ jobTitle: "Intern" }))).toBeNull();
-    expect(await ask("slow down", 429)).toBeNull();
+    expect(await ask("oops", 503)).toBeNull();
     await expect(ask("<html></html>")).rejects.toThrow(/__NEXT_DATA__/);
+  });
+
+  it("takes a security check, or a 429, as being asked to stop", async () => {
+    const check = "https://jobright.ai/_jr/security/challenge?return=%2Fjobs%2Finfo%2Fabc";
+    await expect(ask("<html>One moment</html>", 200, check)).rejects.toThrow(SiteRefusedError);
+    await expect(ask("slow down", 429)).rejects.toThrow(SiteRefusedError);
   });
 
   it("never asks jobright's API", async () => {

@@ -295,10 +295,13 @@ plain string with no foreign key.
   nothing about what it no longer lists: listings it carries stay open, and the
   pass still closes what the healthy sources dropped (`markLikelyClosed`).
 - **intern-list shows only its newest 50**, so dropping off it means nothing. An
-  adapter with `stillOpen` says so: once a day each of its roles' own pages is
-  asked instead (`recheck.ts`, 400 a run), and only that closes it. Ones already
-  marked closed are asked about too, up to 30 days back. A role with no answer
-  for a week closes, which is also how ruled-out ones leave: nobody asks for those.
+  adapter with `stillOpen` says so: every five days each of its roles' own pages is
+  asked instead (`recheck.ts`), and only that closes it. Ones already marked closed
+  are asked about too, up to 30 days back. jobright answers a few dozen at a time
+  and then redirects to a security check, which the tracker takes as a no: a run
+  asks 20, slowly, stops at once if that happens, and starts with software roles at
+  the best-rated companies. A role with no answer for twelve days closes, which is
+  also how ruled-out ones leave: nobody asks for those.
 - **A posting that's already closed the first time it's seen isn't added.** The
   Simplify files keep years of closed roles.
 - `countries` comes from the location text (`lib/ingestion/countries.ts`): a US

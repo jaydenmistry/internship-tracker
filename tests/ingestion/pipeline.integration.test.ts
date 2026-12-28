@@ -228,13 +228,14 @@ describe.skipIf(!hasDb)("ingestion pipeline (integration)", () => {
     const after = (hours: number) => new Date(T0.getTime() + hours * 60 * 60 * 1000);
     const DAY = 24;
     /** What each posting's own page would say; anything not here is still up. */
-    let pages: Record<string, boolean | null>;
+    let pages: Record<string, boolean | null | Error>;
     let asked: string[];
     const newest = (...shown: NormalizedListing[]): SourceAdapter => ({
       ...fakeAdapter("newest", shown),
       stillOpen: async (url) => {
         asked.push(url.split("/").at(-1)!);
         const answer = pages[url.split("/").at(-1)!];
+        if (answer instanceof Error) throw answer;
         return answer === undefined ? true : answer;
       },
     });
@@ -256,18 +257,18 @@ describe.skipIf(!hasDb)("ingestion pipeline (integration)", () => {
       expect(asked).toEqual([]);
       expect(await state("a")).toBe("open");
 
-      await run(after(21), newest(role("b")));
+      await run(after(6 * DAY), newest(role("b")));
       expect(asked).toEqual(["a"]);
       expect(await state("a")).toBe("open");
-      // The answer holds for a day.
-      await run(after(30), newest(role("b")));
+      // The answer holds for a few days.
+      await run(after(9 * DAY), newest(role("b")));
       expect(asked).toEqual(["a"]);
 
       pages.a = false;
-      await run(after(42), newest(role("b")));
+      await run(after(12 * DAY), newest(role("b")));
       expect(await state("a")).toBe("closed");
-      await run(after(80), newest(role("b")));
-      expect(asked.filter((id) => id === "a")).toHaveLength(2);
+      await run(after(20 * DAY), newest(role("b")));
+      expect(asked).toEqual(["a", "a"]);
     });
 
     it("brings back roles that were marked closed only for dropping off", async () => {
@@ -276,7 +277,7 @@ describe.skipIf(!hasDb)("ingestion pipeline (integration)", () => {
       await prisma.listing.updateMany({ data: closed(["posting likely closed"]) });
       await prisma.listing.updateMany({ where: { url: { endsWith: "/phd" } }, data: closed(["for PhD students", "posting likely closed"]) });
       pages.down = false;
-      await run(after(2 * DAY), newest(role("new")));
+      await run(after(6 * DAY), newest(role("new")));
       expect(await state("up")).toBe("open");
       // Scored again, so "posting likely closed" comes off it.
       expect((await prisma.listing.findFirstOrThrow({ where: { url: { endsWith: "/up" } } })).scoringConfigHash).toBeNull();
@@ -290,9 +291,9 @@ describe.skipIf(!hasDb)("ingestion pipeline (integration)", () => {
       await run(T0, newest(role("ruled-out"), role("silent")));
       await prisma.listing.updateMany({ where: { url: { endsWith: "/ruled-out" } }, data: { disqualified: true } });
       pages.silent = null;
-      await run(after(3 * DAY), newest(role("new")));
+      await run(after(9 * DAY), newest(role("new")));
       expect([await state("ruled-out"), await state("silent")]).toEqual(["open", "open"]);
-      await run(after(8 * DAY), newest(role("new")));
+      await run(after(13 * DAY), newest(role("new")));
       expect([await state("ruled-out"), await state("silent")]).toEqual(["closed", "closed"]);
       expect(asked).not.toContain("ruled-out");
     });
@@ -301,15 +302,35 @@ describe.skipIf(!hasDb)("ingestion pipeline (integration)", () => {
       const elsewhere = fakeAdapter("fake-a", [listing({ company: "Co both", url: "https://jobs.example.com/both" })]);
       await run(T0, newest(role("both"), role("cleared")), elsewhere);
       await prisma.listing.updateMany({ where: { url: { endsWith: "/cleared" } }, data: { dismissed: true } });
-      await run(after(2 * DAY), newest(role("new")), elsewhere);
+      await run(after(6 * DAY), newest(role("new")), elsewhere);
       expect(asked).toEqual([]);
+    });
+
+    it("asks about software roles at the best companies first", async () => {
+      await run(T0, newest(role("other", { title: "Marketing Intern" }), role("fine"), role("best")));
+      await prisma.company.updateMany({ where: { name: "Co best" }, data: { sweTier: 1 } });
+      await prisma.company.updateMany({ where: { name: { in: ["Co fine", "Co other"] } }, data: { sweTier: 3 } });
+      await run(after(6 * DAY), newest(role("new")));
+      expect(asked).toEqual(["best", "fine", "other"]);
+    });
+
+    it("stops at once when the site asks it to, and carries on next run", async () => {
+      const { SiteRefusedError } = await import("@/lib/ingestion/adapters/types");
+      await run(T0, newest(role("r1"), role("r2"), role("r3")));
+      await prisma.company.updateMany({ where: { name: "Co r1" }, data: { sweTier: 1 } });
+      pages.r1 = new SiteRefusedError("fewer requests, please");
+      await run(after(6 * DAY), newest(role("new")));
+      expect(asked).toEqual(["r1"]);
+      pages = {};
+      await run(after(6 * DAY + 1), newest(role("new")));
+      expect(asked.slice(1).sort()).toEqual(["r1", "r2", "r3"]);
     });
 
     it("gives up for the run when page after page won't say", async () => {
       const many = Array.from({ length: 9 }, (_, i) => role(`r${i}`));
       for (const r of many) pages[r.sourceUid] = null;
       await run(T0, newest(...many));
-      await run(after(2 * DAY), newest(role("new")));
+      await run(after(6 * DAY), newest(role("new")));
       expect(asked).toHaveLength(5);
     });
   });

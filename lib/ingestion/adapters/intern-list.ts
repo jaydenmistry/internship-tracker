@@ -4,6 +4,7 @@ import { politeFetch } from "@/lib/ingestion/detail/net";
 import { trackOf } from "@/lib/tracks";
 import {
   NormalizedListingSchema,
+  SiteRefusedError,
   type AdapterResult,
   type FetchContext,
   type NormalizedListing,
@@ -223,6 +224,11 @@ export const internListAdapter: SourceAdapter = {
     assertAllowedUrl(url);
     const response = await politeFetch(url, ctx);
     const html = await response.text();
+    // After a few dozen pages jobright redirects to a security check. That is
+    // for people: the tracker takes it as a no, and asks again next run.
+    if (response.status === 429 || new URL(response.url || url).pathname.startsWith("/_jr/")) {
+      throw new SiteRefusedError("jobright wants fewer requests");
+    }
     if (response.status === 404 || response.status === 410) return false;
     if (!response.ok) return null;
     const page = JobPageSchema.safeParse(extractNextData(html));

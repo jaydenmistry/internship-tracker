@@ -70,6 +70,9 @@ export type RecordNormalizeResult =
   | { ok: true; listing: NormalizedListing }
   | { ok: false; error: string };
 
+/** Thrown by `stillOpen` when the site itself says to stop asking, whichever posting it was about. */
+export class SiteRefusedError extends Error {}
+
 export interface SourceAdapter {
   /** Stable source id, e.g. "simplify" — becomes ListingSource.source. */
   id: string;
@@ -95,8 +98,9 @@ export interface SourceAdapter {
   /**
    * Only for a source that shows just its newest postings, where dropping off
    * the page means nothing: asks a posting's own page whether it's still up,
-   * null when that doesn't say. Its listings then stay open until this answers
-   * no (lib/ingestion/recheck.ts).
+   * null when that doesn't say, SiteRefusedError when the site wants to be left
+   * alone. Its listings then stay open until this answers no
+   * (lib/ingestion/recheck.ts).
    */
   stillOpen?(url: string, ctx: DetailContext): Promise<boolean | null>;
 }
