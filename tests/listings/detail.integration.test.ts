@@ -152,6 +152,19 @@ describe.skipIf(!hasDb)("loadListingDetail (integration)", () => {
     }
   });
 
+  it("resume match: a full-time role is matched against the full-time resume", async () => {
+    const l = await seed();
+    await prisma.resume.create({ data: { filename: "shared.pdf", text: "Built a Go service on Kubernetes." } });
+    await prisma.resume.create({ data: { filename: "full.pdf", text: "Ran everything on AWS.", track: "FULL_TIME" } });
+    const hits = async () => {
+      const rm = (await loadListingDetail(l.id))!.resumeMatch;
+      return rm.state === "matched" ? rm.hits : rm.state;
+    };
+    expect(await hits()).toEqual(expect.arrayContaining(["Go", "Kubernetes"]));
+    await prisma.listing.update({ where: { id: l.id }, data: { track: "FULL_TIME" } });
+    expect(await hits()).toEqual(["AWS"]);
+  });
+
   it("includes the application with its chronological timeline", async () => {
     const l = await seed();
     const { setListingStatus, setListingNotes } = await import("@/lib/listings/mutations");

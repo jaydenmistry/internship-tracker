@@ -108,11 +108,12 @@ async function generateDraftInner(input: GenerateDraftInput, client: DraftClient
     take: 50,
     select: { direction: true, type: true, subject: true, body: true, draftBody: true, sentAt: true },
   });
-  const resume = await getActiveResume();
+  const side = track ?? (await loadTrack());
+  const resume = await getActiveResume(side);
 
   const base = {
     type: input.type,
-    track: track ?? (await loadTrack()),
+    track: side,
     contact: {
       name: contact.name,
       title: contact.title,

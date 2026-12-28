@@ -254,7 +254,7 @@ export async function loadListingDetail(id: string): Promise<ListingDetail | nul
     // Through the store, not a second copy of the query: "which row is the
     // active resume" must have exactly one definition, or the panel can match
     // against a different resume than the upload page reports.
-    const resume = await getActiveResume();
+    const resume = await getActiveResume(l.track);
     resumeMatch = resume
       ? {
           state: "matched",

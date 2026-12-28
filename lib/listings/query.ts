@@ -72,6 +72,8 @@ export interface ListingRow {
   firstSeen: string;
   deadline: string | null;
   saved: boolean;
+  /** Waiting in the apply queue. */
+  queued: boolean;
   dismissed: boolean;
   disqualified: boolean;
   /** Every reason, in engine order (degree, title level, work authorization, closed). A
@@ -132,6 +134,7 @@ export async function loadListingRows({ track, includeClosed = false }: ListingR
       firstSeen: true,
       deadline: true,
       saved: true,
+      queuedAt: true,
       dismissed: true,
       disqualified: true,
       disqualifyReasons: true,
@@ -175,6 +178,7 @@ export async function loadListingRows({ track, includeClosed = false }: ListingR
     firstSeen: l.firstSeen.toISOString(),
     deadline: l.deadline?.toISOString() ?? null,
     saved: l.saved,
+    queued: l.queuedAt !== null,
     dismissed: l.dismissed,
     disqualified: l.disqualified,
     disqualifyReasons: l.disqualifyReasons,

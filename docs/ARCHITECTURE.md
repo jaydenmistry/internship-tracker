@@ -110,7 +110,8 @@ is on screen; the choice is the `app.track` setting, so phone and laptop agree.
 The table, tracker and dashboard show that side, and an imported or hand-typed
 application lands on it unless its row says otherwise. Alerts cover both sides,
 each with its own minimums. The CSV export holds both, with a Track column.
-Contacts, the weekly goal, streaks, achievements and the heatmap are shared.
+Contacts, the weekly goal, streaks, achievements and the heatmap are shared, and
+so is the resume unless a side has its own.
 
 - **A listing's track is set once, when it's created** (`trackOf`): what the
   title says beats the list it came from, since internship lists carry the odd
@@ -179,6 +180,7 @@ erDiagram
     boolean likelyClosed
     boolean saved
     boolean dismissed
+    datetime queuedAt
     int ruleScore
     int gateScore
     int finalScore
@@ -228,6 +230,8 @@ erDiagram
   Resume {
     string text
     boolean active
+    enum track
+    bytes file
   }
   Setting {
     string key PK
@@ -351,6 +355,9 @@ plain string with no foreign key.
   `lib/ingestion/merge-audit.ts` — it is `Json[]`, so Postgres returns whatever
   was written, including older shapes.
 - `saved` / `dismissed` are user flags. Dismissal survives refreshes.
+- `queuedAt` is the third: in the apply queue, and since when. Applying or
+  dismissing doesn't clear it. `/queue` just stops showing the role, so an undo
+  brings it back in its place.
 
 **ListingSource** — one row per (source, source-native id).
 - `(source, sourceUid)` is unique — this, not `dedupKey`, is row identity.
@@ -430,21 +437,47 @@ plain string with no foreign key.
 - Events are deleted only together with their application (un-applying a
   listing that has no notes).
 
-**Resume** — extracted resume text for keyword matching.
+**Resume** — the resumes in use: one for both tracks (`track` null), and
+optionally one for each, which is used there instead.
 - Written by `lib/resume/store.ts` on upload at `/resume`. Text is extracted
-  **once, at upload** (`lib/resume/extract.ts`, via `unpdf`); the PDF bytes are
-  never stored, and nothing in the app needs a file on disk.
-- Latest `active` row wins: an upload deactivates every earlier row in one
-  transaction and keeps it, so a replacement is never destructive. Extraction
+  **once, at upload** (`lib/resume/extract.ts`, via `unpdf`). The PDF is kept in
+  `file` only to be downloaded again from `/queue` or `/resume`
+  (`GET /api/resume/[id]`, which checks the session itself). Uploads from before
+  December 28, 2026 have only their text.
+- Latest `active` row for a track wins: an upload deactivates the earlier ones
+  for that track in one transaction and keeps them, so a replacement is never
+  destructive. Extraction
   happens *before* that transaction — a PDF that yields nothing usable must
   leave the previous resume active rather than replacing it with an empty one.
-- Read through `getActiveResume()` only. The detail panel matched the same row
+- Read through `getActiveResume(track)` only, with the role's own track. The detail panel matched the same row
   by copying the query once; one definition avoids the panel matching against a
   different resume than the upload page reports.
 - Matching is for **tailoring, not scoring** — it never touches a score.
 
+**Applying** (`/queue`, `lib/apply/`) — the app beside the employer's form.
+- `q` queues a role from the table. `/queue` then shows one at a time: the kit
+  and the posting, `o` for the employer's page in a new tab, `a` for applied and
+  on to the next, `n` to skip, `l` for a letter. The soonest deadline comes
+  first, then the best score.
+- **Nothing here fills in or sends a form.** Values are copied by hand.
+- It warns when that requisition, or a role there with the same title, is already
+  in the tracker, when two or more applications went to that company in the last
+  30 days (both tracks and hand-typed ones count), and when the posting has
+  probably closed.
+- The **kit** is what forms ask for, typed in once at `/queue/kit`: contact
+  details, school, start dates, work authorization, saved answers. A field can be
+  for one track. It is personal, so it lives only in the `apply.kit` setting:
+  never in the repo, and never in a prompt. Until it's saved, the editor offers
+  what the letterhead already has.
+- `a` moves on, so a stray press would mark the next role applied too: a held key
+  is ignored, and so is a second press within half a second. The role on screen
+  is kept by id, since the list can be loaded again underneath it.
+- The queue, the table and the tracker load again when reached with Back
+  (`components/FreshOnBack.tsx`). Next would show them as they were before you
+  applied.
+
 **Setting** — key/value JSON for UI-editable config. Holds the alert thresholds
-edited at `/alerts`, the networking settings, the cover-letter letterhead
+edited at `/alerts`, the networking settings, the application kit (`apply.kit`), the cover-letter letterhead
 (`coverletter.profile`) and PDF fonts (`coverletter.fonts`), and the listings table's saved
 views (`listings.views`: name + URL query + track, one per track optionally the
 default for a bare `/`), and which track is showing (`app.track`). Zod-validated on read with defaults when absent or malformed.
@@ -744,7 +777,7 @@ of the host stack uses. That isolation is a security control, not tidiness.
 | Layer | Where | What it does |
 |---|---|---|
 | Gate | `proxy.ts` | Runs on every path except `/api/health`. No identity header ⇒ 401; wrong identity ⇒ 403. No redirect: Authelia owns the login flow, so there is nowhere to send anyone. |
-| Guard | `lib/auth-guard.ts` | `requireSession()` is the first statement of all 14 Server Actions, and `/api/applications/export` calls it too. |
+| Guard | `lib/auth-guard.ts` | `requireSession()` is the first statement of every Server Action, and `/api/applications/export` and `/api/resume/[id]` call it too. |
 
 The second layer is not paranoia. Next documents the proxy as running
 separately from render and, in optimized deployments, at the edge — so it is
@@ -861,7 +894,8 @@ app/                       Next.js App Router (auth: proxy.ts + requireSession()
                            table-layout.ts = column order/widths/visibility + toolbar items, per track (cookies)
   tracker/                 /tracker — kanban/list + minimal dashboard
   import/                  /import — paste/CSV import with match review
-  resume/                  /resume — PDF upload; text extracted once, at upload
+  resume/                  /resume — PDF upload, for both tracks or one; text extracted once, at upload
+  queue/                   /queue — apply to queued roles one at a time; kit/ what forms ask for
   alerts/                  /alerts — thresholds, per-kind "Send now", recent sends
   boards/                  /boards — the job-board watchlist: last check per board, add by link, stop watching, retry
   achievements/            /achievements — earned and locked badges with progress
@@ -871,6 +905,7 @@ app/                       Next.js App Router (auth: proxy.ts + requireSession()
   cover-letter/            /cover-letter — draft, edit, save, download PDF/.docx;
                            settings/ letterhead + signature
   api/applications/export/ GET → applications CSV (round-trips via /import)
+  api/resume/[id]/         GET → an uploaded resume PDF
   layout.tsx, globals.css  shell (sidebar nav), light + dark theme tokens, type scale (Tailwind v4, CSS config)
 components/                small shared UI primitives; TrackSwitch + track-on-screen, Toast (action buttons), CountUp, GoalRing (weekly goal, sidebar)
   celebrate/               the celebrations: engine.ts = one canvas overlay + rAF loop (confetti,
@@ -915,6 +950,8 @@ lib/
   celebrate/               pure: moments.ts (which status changes celebrate, milestones,
                            streaks, copy), achievements.ts (every badge derived from
                            history with the moment it was earned), heatmap.ts (year grid)
+  apply/                   queue.ts (the roles to apply to), queue-order.ts (pure: order, warnings),
+                           kit.ts (pure: the kit's fields) + kit-store.ts
   worker-client.ts         POST /refresh + GET /healthz on the worker, parsed with Zod
   resume/                  extract (unpdf), store, vocabulary + posting↔resume match
   networking/              schema (pure), contacts model, follow-up engine (pure) +

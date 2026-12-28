@@ -17,6 +17,7 @@ import { celebrationMessage, momentFor } from "@/lib/celebrate/moments";
 import {
   setDismissedAction,
   setNotesAction,
+  setQueuedAction,
   setSavedAction,
   setStatusAction,
   splitMergeAction,
@@ -50,6 +51,8 @@ async function send(listingId: string, request: ServerRequest): Promise<SendWith
     }
     case "saved":
       return setSavedAction({ listingId, value: request.value });
+    case "queued":
+      return setQueuedAction({ listingId, value: request.value });
     case "dismissed":
       return setDismissedAction({ listingId, value: request.value });
   }

@@ -114,6 +114,19 @@ export async function setListingSaved(listingId: string, saved: boolean): Promis
   await prisma.listing.update({ where: { id: listingId }, data: { saved } });
 }
 
+/** Puts a role in the apply queue, or takes it out. Queueing it again keeps its place. */
+export async function setListingQueued(listingId: string, queued: boolean, opts: { now?: Date } = {}): Promise<void> {
+  if (!queued) {
+    await prisma.listing.update({ where: { id: listingId }, data: { queuedAt: null } });
+    return;
+  }
+  const { count } = await prisma.listing.updateMany({
+    where: { id: listingId, queuedAt: null },
+    data: { queuedAt: opts.now ?? new Date() },
+  });
+  if (count === 0) await prisma.listing.findUniqueOrThrow({ where: { id: listingId }, select: { id: true } });
+}
+
 export async function setListingDismissed(listingId: string, dismissed: boolean): Promise<void> {
   await prisma.listing.update({ where: { id: listingId }, data: { dismissed } });
 }

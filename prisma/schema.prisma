@@ -92,6 +92,9 @@ model Listing {
   // user flags
   saved     Boolean @default(false) // watching; drives closing-soon alerts
   dismissed Boolean @default(false) // cleared from the table, stays cleared
+  /// Put in the apply queue (/queue), and when. Stays set after applying: the
+  /// queue only shows roles not applied to yet, so an undo brings one back.
+  queuedAt  DateTime?
 
   // merge audit: [{source, sourceUid, url, reason, mergedAt}]
   mergedFrom Json[]
@@ -279,7 +282,12 @@ model Resume {
   filename   String
   uploadedAt DateTime @default(now())
   text       String // extracted once at upload
-  active     Boolean  @default(true) // latest upload wins
+  active     Boolean  @default(true) // latest upload for its track wins
+  /// The side it's for; null is for both. A track's own beats the shared one.
+  track      Track?
+  /// The PDF as uploaded, to attach to an application from /queue. Null for
+  /// uploads from before it was kept.
+  file       Bytes?
 }
 
 /// UI-editable config: alert thresholds, toggles. Scoring weights live in

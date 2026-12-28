@@ -72,6 +72,7 @@ function listing(overrides: Partial<ListingRow> = {}): ListingRow {
     firstSeen: day(-3),
     deadline: null,
     saved: false,
+    queued: false,
     dismissed: false,
     disqualified: false,
     disqualifyReasons: [],

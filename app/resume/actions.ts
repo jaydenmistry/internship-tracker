@@ -3,7 +3,8 @@
 import { refresh } from "next/cache";
 import { z } from "zod";
 import { MAX_PDF_BYTES, ResumeExtractError, formatBytes } from "@/lib/resume/extract";
-import { saveResume } from "@/lib/resume/store";
+import { saveResume, stopUsingResume } from "@/lib/resume/store";
+import { TRACKS } from "@/lib/tracks";
 import type { UploadErrorReason, UploadState } from "./types";
 import { requireSession } from "@/lib/auth-guard";
 
@@ -23,6 +24,8 @@ import { requireSession } from "@/lib/auth-guard";
 const fileSchema = z.instanceof(File, { message: "Choose a PDF file to upload." });
 // The browser sets this; treat it as an arbitrary untrusted string.
 const filenameSchema = z.string().max(1000).catch("");
+/** The side it's for. Blank means both. */
+const trackSchema = z.preprocess((v) => v || null, z.enum(TRACKS).nullable());
 
 function fail(reason: UploadErrorReason, message: string): UploadState {
   return { status: "error", reason, message };
@@ -41,6 +44,8 @@ export async function uploadResumeAction(
     return fail("no-file", "Choose a PDF file to upload.");
   }
   const file = parsed.data;
+  const track = trackSchema.safeParse(formData.get("track"));
+  if (!track.success) return fail("failed", "Choose which roles this resume is for.");
 
   if (file.size === 0) {
     return fail("empty", "That file is empty.");
@@ -63,6 +68,7 @@ export async function uploadResumeAction(
     const saved = await saveResume({
       filename: filenameSchema.parse(file.name),
       bytes,
+      track: track.data,
     });
     // Re-render the page in the same round trip so the "current resume" card
     // and its keyword list come back from the server, not from this result.
@@ -78,6 +84,20 @@ export async function uploadResumeAction(
     if (err instanceof ResumeExtractError) return fail(err.reason, err.message);
     return fail("failed", `Upload failed: ${describe(err)}`);
   }
+}
+
+/** Goes back to the shared resume on one side. */
+export async function stopUsingResumeAction(payload: unknown): Promise<{ ok: true } | { ok: false; message: string }> {
+  await requireSession();
+  const parsed = z.object({ id: z.string().min(1).max(100) }).safeParse(payload);
+  if (!parsed.success) return { ok: false, message: "That resume wasn't found." };
+  try {
+    await stopUsingResume(parsed.data.id);
+  } catch (err) {
+    return { ok: false, message: `Couldn't change it: ${describe(err)}` };
+  }
+  refresh();
+  return { ok: true };
 }
 
 function describe(err: unknown): string {

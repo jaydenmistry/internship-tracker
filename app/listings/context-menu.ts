@@ -17,6 +17,7 @@ export type MenuItemId =
   | "copyUrl"
   | "status"
   | "save"
+  | "queue"
   | "dismiss"
   | "splitMerge"
   | "openDetail"
@@ -36,7 +37,7 @@ export interface MenuItem {
 
 export type MenuRow = Pick<
   TableRow,
-  "url" | "saved" | "dismissed" | "statusKey" | "sources" | "mergedCount"
+  "url" | "saved" | "queued" | "dismissed" | "statusKey" | "sources" | "mergedCount"
 >;
 
 /**
@@ -66,6 +67,7 @@ export function buildMenuItems(row: MenuRow, mergeCount?: number | null): MenuIt
     { id: "copyUrl", label: "Copy apply link", disabled: noUrl },
     { id: "status", label: "Set status", submenu: true, separator: true },
     { id: "save", label: row.saved ? "Unsave" : "Save", hint: "s" },
+    { id: "queue", label: row.queued ? "Take out of the apply queue" : "Add to the apply queue", hint: "q" },
     { id: "dismiss", label: row.dismissed ? "Undismiss" : "Dismiss", hint: "d" },
     // Only for a row that actually has something merged in — on every other
     // row the item would be permanent dead weight in a menu used constantly.
@@ -100,6 +102,8 @@ export function commandForItem(id: MenuItemId): RowCommand | null {
       return { kind: "copyUrl" };
     case "save":
       return { kind: "toggleSaved" };
+    case "queue":
+      return { kind: "toggleQueued" };
     case "dismiss":
       return { kind: "toggleDismissed" };
     case "openDetail":

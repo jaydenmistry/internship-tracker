@@ -423,7 +423,9 @@ function frame(now: number): void {
     raf = 0;
     return;
   }
-  const dt = Math.min(3, (now - last) / 16.667);
+  // The frame's timestamp can be from just before start() ran, and time running
+  // backwards gives a ring a negative radius, which throws and ends the loop.
+  const dt = Math.max(0, Math.min(3, (now - last) / 16.667));
   last = now;
   const light = isLight();
 

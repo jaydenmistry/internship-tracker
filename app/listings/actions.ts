@@ -12,6 +12,7 @@ import {
   setListingDismissed,
   setListingNotes,
   setListingApplyUrl,
+  setListingQueued,
   setListingSaved,
   setListingStatus,
 } from "@/lib/listings/mutations";
@@ -126,6 +127,22 @@ export async function setSavedAction(payload: unknown): Promise<ActionResult> {
     return { ok: true };
   } catch (err) {
     return failed("Save", err);
+  }
+}
+
+export async function setQueuedAction(payload: unknown): Promise<ActionResult> {
+  // Every Server Action is a public POST endpoint. proxy.ts already blocks
+  // unauthenticated callers, but this does not rely on that: a matcher mistake
+  // must cost a redirect, not the catalog.
+  await requireSession();
+  const parsed = flagSchema.safeParse(payload);
+  if (!parsed.success) return invalid(parsed.error);
+
+  try {
+    await setListingQueued(parsed.data.listingId, parsed.data.value);
+    return { ok: true };
+  } catch (err) {
+    return failed("Queueing", err);
   }
 }
 

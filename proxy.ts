@@ -7,8 +7,8 @@ import { identityFromHeaders, isAllowedUser, isPublicPath } from "@/lib/auth";
  *
  * This is the FIRST of two layers, not the only one. Every Server Action
  * re-checks the same headers through `lib/auth-guard.ts`, and
- * `/api/applications/export` does too. A bug in the matcher below should cost
- * a 401, not the whole catalog.
+ * `/api/applications/export` and `/api/resume/[id]` do too. A bug in the matcher
+ * below should cost a 401, not the whole catalog.
  *
  * A request with no identity header has not been through Authelia at all —
  * which, if the deployment is correct, means it did not come through Traefik.

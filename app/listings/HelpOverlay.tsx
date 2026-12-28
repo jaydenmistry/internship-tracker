@@ -22,6 +22,7 @@ const GROUPS: Array<{ title: string; keys: Array<[string, string]> }> = [
     keys: [
       ["a", "applied  (again to undo)"],
       ["s", "save  (toggle)"],
+      ["q", "apply queue  (toggle)"],
       ["d", "dismiss  (toggle)"],
       ["⇧F10", "row menu  (or right-click a row)"],
     ],

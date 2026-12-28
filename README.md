@@ -18,10 +18,11 @@ The app finds, ranks and organizes. It never applies to jobs, fills in forms, se
 
 ## What it does
 
-- **Two searches in one app.** One switch flips the table and the tracker between internships and full-time new-grad roles. Each side has its own scoring rules and alert settings, and contacts and my resume are shared.
+- **Two searches in one app.** One switch flips the table and the tracker between internships and full-time new-grad roles. Each side has its own scoring rules and alert settings, and its own resume if I want one. Contacts are shared.
 - **Ingestion.** Every day the worker pulls new postings from SimplifyJobs' [internship](https://github.com/SimplifyJobs/Summer2027-Internships) and [new-grad](https://github.com/SimplifyJobs/New-Grad-Positions) lists, intern-list.com, [speedyapply](https://github.com/speedyapply/2027-SWE-College-Jobs)'s new-grad list, and the public job boards of every company it has seen on Greenhouse, Lever or Ashby. It removes duplicates and fetches the full posting from the company's applicant tracking system for the listings that look promising.
 - **Ranking.** Each listing gets a 0–100 score from a rule-based engine that weighs skills, role, company, pay, location and dates, with an optional Claude pass that reads the posting and adjusts the score by at most ±15. Every score comes with a full breakdown of where its points came from.
 - **Application tracking.** A kanban board and list view, status history, notes, bulk CSV import and export, a dashboard, and a heatmap of the year.
+- **Apply queue.** I queue roles with a key, then work through them one at a time with the posting, my resume and the details every form asks for on one page. Each detail is one click to copy. It warns me when I've already applied to a role, or to several at the same company.
 - **Resume matching and cover letters.** Shows which keywords from a posting my resume covers and which it misses, and drafts a cover letter from the posting and my resume that I edit before exporting it as a PDF or Word file.
 - **Networking.** A contact log tied to companies, with follow-up dates worked out from the outreach history, and a record of who referred me where.
 - **Alerts.** A daily Discord and email digest of new high-scoring roles, follow-ups that are due, and saved listings about to close.
@@ -130,8 +131,8 @@ One Docker image runs both the web app and the worker, deployed as services on m
 ## Project layout
 
 ```
-app/          Next.js routes: listings, tracker, achievements, import, resume, alerts, network, cover letters
-lib/          ingestion, scoring, applications, resume, alerts, networking, auth
+app/          Next.js routes: listings, apply queue, tracker, achievements, import, resume, alerts, network, cover letters
+lib/          ingestion, scoring, applications, apply queue, resume, alerts, networking, auth
 worker/       scheduled jobs and the internal /refresh endpoint
 prisma/       schema and migrations
 config/       scoring weights, keywords and thresholds

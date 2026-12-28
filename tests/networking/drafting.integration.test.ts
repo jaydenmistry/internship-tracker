@@ -105,6 +105,35 @@ describe.skipIf(!hasDb)("drafting (integration, fake client)", () => {
     expect(await prisma.outreachMessage.count({ where: { contactId: id } })).toBe(0);
   }, 30_000);
 
+  it("drafts from the resume for the role's side, or for the side showing when there's no role", async () => {
+    const { id } = await contacts.createContact(person());
+    await prisma.resume.create({ data: { filename: "shared.pdf", text: "Shared resume text" } });
+    await prisma.resume.create({ data: { filename: "full.pdf", text: "Full-time resume text", track: "FULL_TIME" } });
+    const stripe = await prisma.company.findUniqueOrThrow({ where: { normalizedName: "stripe" } });
+    const listing = await prisma.listing.create({
+      data: {
+        companyId: stripe.id,
+        track: "FULL_TIME",
+        title: "SWE, New Grad",
+        normalizedTitle: "swe new grad",
+        dedupKey: "stripe|swe new grad|x",
+        url: "https://example.test/ng",
+        firstSeen: new Date(),
+        lastSeen: new Date(),
+      },
+    });
+    const promptFor = async (listingId: string | null) => {
+      const client = fakeClient('{"subject":"Hi","body":"Hi Sam"}');
+      await drafting.generateDraft({ contactId: id, type: "COLD", listingId, nudge: null }, client);
+      return client.calls[0].prompt;
+    };
+    expect(await promptFor(listing.id)).toContain("Full-time resume text");
+    expect(await promptFor(null)).toContain("Shared resume text");
+    const { saveTrack } = await import("@/lib/track-setting");
+    await saveTrack("FULL_TIME");
+    expect(await promptFor(null)).toContain("Full-time resume text");
+  }, 30_000);
+
   it("refuses a do-not-contact contact without calling Claude", async () => {
     const { id } = await contacts.createContact(person({ doNotContact: true }));
     const client = fakeClient("unused");

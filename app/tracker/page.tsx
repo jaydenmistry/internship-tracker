@@ -1,4 +1,5 @@
 import PageHeader from "@/components/PageHeader";
+import FreshOnBack from "@/components/FreshOnBack";
 import TrackOnScreen from "@/components/TrackOnScreen";
 import type { Metadata } from "next";
 import { loadDashboardStats, loadTrackerApplications } from "@/lib/applications/tracker";
@@ -29,6 +30,7 @@ export default async function TrackerPage({ searchParams }: PageProps<"/tracker"
   return (
     <div className="flex flex-col gap-5 px-6 py-7 lg:px-10 lg:py-9">
       <TrackOnScreen track={track} />
+      <FreshOnBack />
       <PageHeader
         title="Tracker"
         description={`Every ${track === "FULL_TIME" ? "full-time" : "internship"} application you've sent, by stage. Drag a card to move it.`}

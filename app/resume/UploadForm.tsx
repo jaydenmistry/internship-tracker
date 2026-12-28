@@ -2,6 +2,7 @@
 
 import { useActionState, useRef, useState } from "react";
 import { MAX_PDF_BYTES, formatBytes } from "@/lib/resume/limits";
+import { TRACK_LABELS, TRACKS } from "@/lib/tracks";
 import { uploadResumeAction } from "./actions";
 import { IDLE_UPLOAD, type UploadErrorReason, type UploadState } from "./types";
 
@@ -21,12 +22,7 @@ const ERROR_TITLES: Record<UploadErrorReason, string> = {
   failed: "Upload failed",
 };
 
-interface Props {
-  /** Changes the button wording when there is already a resume on file. */
-  replacing: boolean;
-}
-
-export default function UploadForm({ replacing }: Props) {
+export default function UploadForm() {
   const [state, formAction, pending] = useActionState(uploadResumeAction, IDLE_UPLOAD);
   const [picked, setPicked] = useState<{ name: string; size: number } | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
@@ -54,7 +50,7 @@ export default function UploadForm({ replacing }: Props) {
     <section className="card">
       <div className="flex items-center justify-between border-b border-line-soft px-4 py-2.5">
         <span className="eyebrow">
-          {replacing ? "replace resume" : "upload resume"}
+          upload resume
         </span>
         <span className="text-subhead text-faint">PDF, up to {formatBytes(MAX_PDF_BYTES)}</span>
       </div>
@@ -80,12 +76,25 @@ export default function UploadForm({ replacing }: Props) {
           onChange={(e) => handlePick(e.target.files?.[0])}
           className="min-w-0 flex-1 cursor-pointer rounded-md border border-line bg-canvas px-2 py-1 text-callout text-dim file:mr-2 file:cursor-pointer file:rounded-sm file:border-0 file:bg-panel file:px-2 file:py-0.5 file:text-callout file:text-ink hover:border-faint"
         />
+        <select
+          name="track"
+          aria-label="Which roles it's for"
+          defaultValue=""
+          className="h-8 shrink-0 rounded-md border border-line bg-canvas px-2 text-callout text-ink"
+        >
+          <option value="">For both</option>
+          {TRACKS.map((track) => (
+            <option key={track} value={track}>
+              For {TRACK_LABELS[track].toLowerCase()} only
+            </option>
+          ))}
+        </select>
         <button
           type="submit"
           disabled={pending || blocked}
           className="shrink-0 btn btn-primary disabled:cursor-not-allowed disabled:opacity-40"
         >
-          {pending ? "Reading PDF…" : replacing ? "Replace" : "Upload"}
+          {pending ? "Reading PDF…" : "Upload"}
         </button>
         {picked && !pending && (
           <button
@@ -111,8 +120,9 @@ export default function UploadForm({ replacing }: Props) {
       <Result state={state} localError={localError} />
 
       <p className="border-t border-line-soft px-3 py-2 text-subhead text-faint">
-        The PDF is read once, here — only the extracted text is stored, and only
-        for keyword matching. It never affects a listing&apos;s score.
+        A new upload replaces the one it&apos;s for. The text is used for keyword matching, cover letters and
+        message drafts, and the PDF is kept so you can download it from the apply queue. Neither affects a
+        listing&apos;s score.
       </p>
     </section>
   );

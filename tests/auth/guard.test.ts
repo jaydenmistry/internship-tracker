@@ -139,6 +139,13 @@ describe("every Server Action refuses an unauthenticated caller", () => {
     }, 60_000);
   }
 
+  it("app/api/resume/[id] — the PDF needs a session too", async () => {
+    forwardedAs(null);
+    const { GET } = await import("@/app/api/resume/[id]/route");
+    const res = await GET(new Request("http://app.test/api/resume/x"), { params: Promise.resolve({ id: "x" }) });
+    expect(res.status).toBe(401);
+  }, 60_000);
+
   it("refuses an identity Authelia asserted that is not the allowed one", async () => {
     // Authelia's own access control can be broader than this app wants, so a
     // successfully-authenticated stranger still has to be turned away here.

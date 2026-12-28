@@ -385,6 +385,16 @@ function StatusControls({
         >
           {row.saved ? "Unsave" : "Save"} <kbd className="font-mono text-footnote font-normal text-faint">s</kbd>
         </button>
+        {row.statusKey === "NOT_APPLIED" && (
+          <button
+            type="button"
+            aria-pressed={row.queued}
+            onClick={() => onCommand({ kind: "toggleQueued" })}
+            className="btn"
+          >
+            {row.queued ? "Unqueue" : "Queue"} <kbd className="font-mono text-footnote font-normal text-faint">q</kbd>
+          </button>
+        )}
         <button
           type="button"
           aria-pressed={row.dismissed}

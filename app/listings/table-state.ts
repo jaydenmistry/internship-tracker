@@ -1036,6 +1036,7 @@ export function viewToQuery({ filter, sort }: TableView): string {
 export interface RowPatch {
   status?: AppStatus | null;
   saved?: boolean;
+  queued?: boolean;
   dismissed?: boolean;
 }
 
@@ -1052,6 +1053,7 @@ export function applyPatches(rows: readonly TableRow[], patches: PatchMap): Tabl
       status,
       statusKey: status ?? "NOT_APPLIED",
       saved: patch.saved ?? row.saved,
+      queued: patch.queued ?? row.queued,
       dismissed: patch.dismissed ?? row.dismissed,
     };
   });

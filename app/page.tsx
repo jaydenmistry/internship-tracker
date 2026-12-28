@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { cookies } from "next/headers";
 import { countClosedListings, loadListingRows } from "@/lib/listings/query";
 import { loadSavedViews } from "@/lib/listings/views";
+import FreshOnBack from "@/components/FreshOnBack";
 import TrackOnScreen from "@/components/TrackOnScreen";
 import { loadTrack } from "@/lib/track-setting";
 import ListingsTable from "./listings/ListingsTable";
@@ -53,6 +54,7 @@ export default async function Home({ searchParams }: PageProps<"/">) {
   return (
     <>
       <TrackOnScreen track={track} />
+      <FreshOnBack />
       <ListingsTable
         key={track}
         track={track}

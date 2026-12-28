@@ -172,7 +172,7 @@ async function resolve(target: CoverLetterTarget): Promise<Resolved | null> {
 export async function loadCoverLetterPage(target: CoverLetterTarget): Promise<CoverLetterPage | null> {
   const r = await resolve(target);
   if (!r) return null;
-  const resume = await getActiveResume();
+  const resume = await getActiveResume(r.track);
   return {
     target,
     applicationId: r.applicationId,
@@ -267,7 +267,7 @@ export async function generateCoverLetter(
     );
   }
 
-  const resume = await getActiveResume();
+  const resume = await getActiveResume(r.track);
   if (!resume || resume.text.trim() === "") {
     throw new CoverLetterRefusedError("Upload your resume on /resume first — the letter is built from it.");
   }

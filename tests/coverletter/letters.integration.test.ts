@@ -84,6 +84,27 @@ describe.skipIf(!hasDb)("cover letters (integration)", () => {
     expect(client.calls[0].prompt).toContain("lead with Go");
   });
 
+  it("writes from the resume for the role's own side, listed or typed in by hand", async () => {
+    await seedResume();
+    await prisma.resume.create({ data: { filename: "full-time.pdf", text: "Ran a full-time team of two.", track: "FULL_TIME" } });
+    const promptFor = async (target: Parameters<typeof letters.generateCoverLetter>[0]["target"]) => {
+      const client = fakeClient(reply("Letter."));
+      await letters.generateCoverLetter({ target, source: "pasted", postingText: "The job.", nudge: null }, client);
+      return client.calls[0].prompt;
+    };
+    const l = await seedListing();
+    expect(await promptFor({ listingId: l.id })).toContain("Built a KV store in Go.");
+
+    await prisma.listing.update({ where: { id: l.id }, data: { track: "FULL_TIME" } });
+    const full = await promptFor({ listingId: l.id });
+    expect(full).toContain("Ran a full-time team of two.");
+    expect(full).not.toContain("Built a KV store in Go.");
+    expect((await letters.loadCoverLetterPage({ listingId: l.id }))?.resume?.filename).toBe("full-time.pdf");
+
+    const typed = await prisma.application.create({ data: { track: "FULL_TIME", companyName: "Ramp", roleTitle: "SWE", status: "APPLIED" } });
+    expect(await promptFor({ applicationId: typed.id })).toContain("Ran a full-time team of two.");
+  });
+
   it("leaves nothing behind when the draft fails", async () => {
     const l = await seedListing();
     await seedResume();

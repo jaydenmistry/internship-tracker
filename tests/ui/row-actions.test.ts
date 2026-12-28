@@ -111,10 +111,22 @@ describe("optimistic overlay", () => {
 });
 
 describe("runRowCommand — mutations", () => {
+  it("won't queue a role the queue wouldn't show, but always takes one out", async () => {
+    for (const row of [rowFixture({ dismissed: true }), rowFixture({ status: "APPLIED" })]) {
+      const h = harness();
+      expect(await runRowCommand(row, { kind: "toggleQueued" }, h.deps)).toBe(false);
+      expect(h.deps.send).not.toHaveBeenCalled();
+      expect(h.toasts[0].message).toMatch(/^Not queued/);
+      expect(await runRowCommand({ ...row, queued: true }, { kind: "toggleQueued" }, h.deps)).toBe(true);
+      expect(h.deps.send).toHaveBeenCalledWith("l1", { kind: "queued", value: false });
+    }
+  });
+
   const cases = [
     { command: { kind: "toggleApplied" } as const, field: "status", optimistic: "APPLIED" },
     { command: { kind: "setStatus", status: "REJECTED" } as const, field: "status", optimistic: "REJECTED" },
     { command: { kind: "toggleSaved" } as const, field: "saved", optimistic: true },
+    { command: { kind: "toggleQueued" } as const, field: "queued", optimistic: true },
     { command: { kind: "toggleDismissed" } as const, field: "dismissed", optimistic: true },
   ];
 
@@ -140,7 +152,7 @@ describe("runRowCommand — mutations", () => {
       expect(h.history[0].l1).toEqual({ [field]: optimistic }); // was shown…
       expect(h.patches()).toEqual({}); // …and taken back
       expect(applyPatches([row], h.patches())[0]).toEqual(row);
-      expect(h.toasts).toEqual([{ kind: "error", message: "db down" }]);
+      expect(h.toasts).toEqual([{ kind: "error", message: `${rowLabel(row)}: db down` }]);
       expect(h.deps.onSettled).not.toHaveBeenCalled();
     });
   }
@@ -150,7 +162,7 @@ describe("runRowCommand — mutations", () => {
     const ok = await runRowCommand(rowFixture(), { kind: "toggleSaved" }, h.deps);
     expect(ok).toBe(false);
     expect(h.patches()).toEqual({});
-    expect(h.toasts[0]).toEqual({ kind: "error", message: "network" });
+    expect(h.toasts[0]).toEqual({ kind: "error", message: `${rowLabel(rowFixture())}: network` });
   });
 
   it("restores an earlier pending override rather than the server value", async () => {

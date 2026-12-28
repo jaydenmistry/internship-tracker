@@ -538,6 +538,11 @@ export default function ListingsTable({
           event.preventDefault();
           s.act(row, { kind: "toggleSaved" });
           return;
+        case "q":
+          if (!row) return;
+          event.preventDefault();
+          s.act(row, { kind: "toggleQueued" });
+          return;
         case "d":
           if (!row) return;
           event.preventDefault();
@@ -910,6 +915,11 @@ const Row = memo(function Row({
         {row.saved && (
           <Badge tone="accent" title="Saved">
             saved
+          </Badge>
+        )}
+        {row.queued && row.statusKey === "NOT_APPLIED" && (
+          <Badge tone="info" title="In your apply queue">
+            queued
           </Badge>
         )}
         {badge && (

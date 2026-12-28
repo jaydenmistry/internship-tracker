@@ -88,6 +88,7 @@ export function rowFixture(overrides: Partial<ListingRow> = {}): TableRow {
     firstSeen: "2026-09-15T12:00:00.000Z",
     deadline: null,
     saved: false,
+    queued: false,
     dismissed: false,
     disqualified: false,
     disqualifyReasons: [],

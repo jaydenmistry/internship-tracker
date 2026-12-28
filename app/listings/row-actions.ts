@@ -26,6 +26,7 @@ export type MutationCommand =
   | { kind: "setStatus"; status: AppStatus }
   | { kind: "toggleApplied" }
   | { kind: "toggleSaved" }
+  | { kind: "toggleQueued" }
   | { kind: "toggleDismissed" };
 
 /** Where the detail panel should land when a command opens it. */
@@ -47,13 +48,14 @@ export type RowCommand =
 /** The fields a command reads. A TableRow satisfies it. */
 export type ActionRow = Pick<
   TableRow,
-  "id" | "statusKey" | "saved" | "dismissed" | "url" | "company" | "title"
+  "id" | "statusKey" | "saved" | "queued" | "dismissed" | "url" | "company" | "title"
 >;
 
 /** What gets sent to the server for a mutation, after toggles are resolved. */
 export type ServerRequest =
   | { kind: "status"; status: AppStatus }
   | { kind: "saved"; value: boolean }
+  | { kind: "queued"; value: boolean }
   | { kind: "dismissed"; value: boolean };
 
 export interface PlannedMutation {
@@ -66,6 +68,7 @@ export function isMutation(command: RowCommand): command is MutationCommand {
     command.kind === "setStatus" ||
     command.kind === "toggleApplied" ||
     command.kind === "toggleSaved" ||
+    command.kind === "toggleQueued" ||
     command.kind === "toggleDismissed"
   );
 }
@@ -84,6 +87,8 @@ export function planMutation(row: ActionRow, command: MutationCommand): PlannedM
       return statusPlan(row.statusKey === "APPLIED" ? "NOT_APPLIED" : "APPLIED");
     case "toggleSaved":
       return { patch: { saved: !row.saved }, request: { kind: "saved", value: !row.saved } };
+    case "toggleQueued":
+      return { patch: { queued: !row.queued }, request: { kind: "queued", value: !row.queued } };
     case "toggleDismissed":
       return {
         patch: { dismissed: !row.dismissed },
@@ -198,6 +203,12 @@ export async function runRowCommand(
   command: RowCommand,
   deps: RowActionDeps,
 ): Promise<boolean> {
+  // /queue shows neither of these, so queueing one would seem to do nothing.
+  if (command.kind === "toggleQueued" && !row.queued && (row.dismissed || row.statusKey !== "NOT_APPLIED")) {
+    const why = row.dismissed ? "Undismiss it first (d)." : "You've already acted on this one.";
+    deps.notify({ kind: "error", message: `Not queued. ${why}` });
+    return false;
+  }
   if (isMutation(command)) return runMutation(row, command, deps);
 
   switch (command.kind) {
@@ -299,7 +310,8 @@ async function runMutation(
     return true;
   }
   deps.setPatches(revertOptimistic(deps.getPatches(), row.id, patch, previous));
-  deps.notify({ kind: "error", message: result.message });
+  // Named, because you may be on another role by the time it fails.
+  deps.notify({ kind: "error", message: `${rowLabel(row)}: ${result.message}` });
   return false;
 }
 

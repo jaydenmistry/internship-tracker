@@ -32,6 +32,7 @@ describe("menu items", () => {
       "copyUrl",
       "status",
       "save",
+      "queue",
       "dismiss",
       "openDetail",
       "copyLabel",
@@ -43,6 +44,8 @@ describe("menu items", () => {
     expect(flipped.find((i) => i.id === "save")?.label).toBe("Unsave");
     expect(flipped.find((i) => i.id === "dismiss")?.label).toBe("Undismiss");
     expect(items.find((i) => i.id === "save")?.label).toBe("Save");
+    expect(items.find((i) => i.id === "queue")?.label).toMatch(/^Add to/);
+    expect(buildMenuItems(rowFixture({ queued: true })).find((i) => i.id === "queue")?.label).toMatch(/^Take out/);
   });
 
   it("disables the URL items when the link isn't http(s)", () => {

@@ -6,8 +6,10 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import {
   Bell,
   BriefcaseBusiness,
+  ClipboardList,
   FileText,
   Import,
+  ListChecks,
   ListOrdered,
   LogOut,
   Moon,
@@ -53,6 +55,7 @@ const GROUPS: ReadonlyArray<{ label: string | null; items: readonly Item[] }> = 
     label: null,
     items: [
       { href: "/", label: "Listings", icon: ListOrdered, compact: true },
+      { href: "/queue", label: "Apply queue", icon: ListChecks, compact: true },
       { href: "/tracker", label: "Tracker", icon: SquareKanban, compact: true },
       { href: "/achievements", label: "Achievements", icon: Trophy, compact: true },
       { href: "/network", label: "Network", icon: Users, compact: true },
@@ -70,6 +73,7 @@ const GROUPS: ReadonlyArray<{ label: string | null; items: readonly Item[] }> = 
     items: [
       { href: "/alerts", label: "Alerts", icon: Bell, compact: true },
       { href: "/boards", label: "Job boards", icon: BriefcaseBusiness },
+      { href: "/queue/kit", label: "Application kit", icon: ClipboardList },
       { href: "/cover-letter/settings", label: "Letterhead", icon: PenLine },
       { href: "/network/settings", label: "Follow-up rules", icon: SlidersHorizontal },
     ],
