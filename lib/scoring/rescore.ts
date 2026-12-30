@@ -4,6 +4,7 @@ import type { Prisma } from "@/generated/prisma/client";
 import { rateNewCompanies } from "@/lib/scoring/company";
 import { loadPrivateCandidate, loadScoringConfig, type ScoringConfig } from "@/lib/scoring/config";
 import { scoreListing, SCORING_ENGINE_VERSION, type ScoringInput } from "@/lib/scoring/engine";
+import { postingTerms } from "@/lib/ingestion/terms";
 import { assessmentKey, assessPosting, createScoringClient, type AssessOptions, type LlmClient } from "@/lib/scoring/llm";
 import { DraftClientError, isAccountProblem } from "@/lib/claude/draftClient";
 import { withDraftSlot } from "@/lib/claude/slots";
@@ -332,6 +333,7 @@ type StageTwoListing = {
   id: string;
   track: Track;
   title: string;
+  terms: string[];
   postingTextHash: string | null;
   ruleScore: number | null;
   llmAdjustment: number | null;
@@ -342,6 +344,7 @@ const STAGE_TWO_SELECT = {
   id: true,
   track: true,
   title: true,
+  terms: true,
   postingTextHash: true,
   ruleScore: true,
   llmAdjustment: true,
@@ -366,6 +369,7 @@ async function assessAndCache(
     {
       company: listing.company.name,
       title: listing.title,
+      terms: postingTerms(listing),
       postingText,
       ruleScore: listing.ruleScore!,
     },

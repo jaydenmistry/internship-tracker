@@ -135,7 +135,9 @@ describe("tracks", () => {
     const { config, configs } = loadScoringConfig();
     expect(config).toBe(configs.INTERNSHIP);
     expect(configs.INTERNSHIP).toEqual(alone.config);
+    // Each side has one thing the other doesn't look at.
     expect(configs.INTERNSHIP.experience).toBeUndefined();
+    expect(configs.FULL_TIME.term).toBeUndefined();
   });
 
   it("merges a track's objects, replaces its lists and values, and drops what is null", () => {
@@ -271,6 +273,13 @@ describe("loadScoringConfig — failures name the path and the issue", () => {
         c.tracks = { FULLTIME: (c.tracks as Record<string, unknown>).FULL_TIME };
       },
       /no such track as FULLTIME/,
+    ],
+    [
+      "a first term it can't read",
+      (c) => {
+        (c.term as Record<string, unknown>).from = "Fall '27";
+      },
+      /term\.from: not a term/,
     ],
     [
       "a half-life of zero",

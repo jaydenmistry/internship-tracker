@@ -14,7 +14,8 @@
     "location": 16,
     "freshness": 12,
     "deadlineUrgency": 6,
-    "pay": 5
+    "pay": 5,
+    "term": 40
   },
   "techFit": {
     "maxPoints": 100,
@@ -358,6 +359,13 @@
     "missingFraction": 0.5,
     "missingLabel": "pay not listed"
   },
+  "term": {
+    "_comment": "When an internship runs, from its source or its title. One that names only terms before 'from' is ruled out. One that names none stays in but keeps only missingFraction: in December 2026, 96 of 100 that did name one were for Summer 2027 or earlier. To count Summer 2027 again, put it in 'from', in llm.candidate and in APPLYING_TO (lib/networking/draft.ts).",
+    "maxPoints": 100,
+    "from": "Fall 2027",
+    "missingFraction": 0.1,
+    "missingLabel": "doesn't say when it runs"
+  },
   "disqualifiers": {
     "advancedDegrees": {
       "reasonPrefix": "requires",
@@ -445,7 +453,7 @@
     }
   },
   "thresholds": {
-    "_comment": "detailFetchMin is measured on gateScore (techFit excluded from the denominator), NOT on the displayed score. Raise it if fetch volume becomes a problem; lower it to cover more of the catalog. llmMin is measured on ruleScore and only gates NEW Claude calls: a listing's saved assessment keeps applying whatever its score (e.g. one run by hand from the detail panel).",
+    "_comment": "detailFetchMin is measured on gateScore (techFit and term excluded from the denominator), NOT on the displayed score. Raise it if fetch volume becomes a problem; lower it to cover more of the catalog. llmMin is measured on ruleScore and only gates NEW Claude calls: a listing's saved assessment keeps applying whatever its score (e.g. one run by hand from the detail panel).",
     "detailFetchMin": 35,
     "llmMin": 40
   },
@@ -457,9 +465,10 @@
     "_candidate": "Who the score is for, and what they can take. This repo is public: anything private (citizenship, clearance) goes in config/candidate.private.txt, which git ignores and which is added to this.",
     "candidate": [
       "A computer science student at the University of Georgia (UGA), based in the US and looking for work there.",
-      "They finish their bachelor's in Spring 2027 (May) and start a master's in computer science in Fall 2027. Its end date isn't decided: anywhere from Spring 2028 to Spring 2029.",
-      "So they are a student now and will be one after each internship: they meet \"enrolled in a degree program\" and \"returning to school\". A role that wants enrolled master's students sooner than Fall 2027 is one to check, since many take incoming ones.",
-      "They want software engineering internships for Summer 2027 most of all, and also for Fall 2027, Spring 2028 and Summer 2028, during the master's.",
+      "They finish their bachelor's in May 2027 and start a master's in computer science in Fall 2027, which they expect to finish in May 2029.",
+      "They want software engineering internships during the master's: Fall 2027, Spring 2028, Summer 2028 or later. They can't start one before August 2027, so a Summer 2027 internship is out, and so is a co-op from June to December.",
+      "In each of those they are an enrolled master's student who goes back to school afterwards, and no longer an undergraduate.",
+      "A posting that doesn't say when it runs may still be for one of them: judge the rest of it, and don't bring it up.",
       "Their focus is backend, infrastructure, distributed systems and security. They are comfortable in Go, TypeScript, Python, C/C++, Docker, Kubernetes, AWS and Linux."
     ],
     "maxAdjustment": 15,
@@ -470,7 +479,8 @@
   "tracks": {
     "FULL_TIME": {
       "_comment": "What differs for full-time roles. A list here replaces the shared one whole. Location counts for nothing: anywhere in the US is fine.",
-      "weights": { "experience": 14, "pay": 10, "location": 0 },
+      "weights": { "experience": 14, "pay": 10, "location": 0, "term": 0 },
+      "term": null,
       "experience": {
         "_comment": "Years of experience asked for (lib/scoring/experience.ts). About half of a new-grad list is plain 'Software Engineer' roles, and this is what tells the entry-level ones apart.",
         "maxPoints": 100,

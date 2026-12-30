@@ -76,7 +76,7 @@ describe("buildDraftPrompt", () => {
   });
 
   it("names the kind of role the message is about", () => {
-    expect(buildDraftPrompt(inputs()).system).toContain("Summer 2027 software engineering internships");
+    expect(buildDraftPrompt(inputs()).system).toContain("software engineering internships for Fall 2027 and later");
     const full = buildDraftPrompt(inputs({ track: "FULL_TIME" })).system;
     expect(full).toContain("full-time software engineering roles for new graduates");
     expect(full).not.toContain("internship");

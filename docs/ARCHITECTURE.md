@@ -79,7 +79,8 @@ component — needs text. Fetching every posting page would be thousands of
 requests, so a cheap **provisional** score picks which pages are worth
 fetching, then the **final** pass rescores exactly the listings that gained
 text. The provisional pass gates on **`gateScore`**, which is the same weighted
-score with tech fit *excluded from the denominator*. Gating on the displayed
+score with tech fit (and an internship's term, often named only on the page)
+*excluded from the denominator*. Gating on the displayed
 score deadlocked the pipeline: no text → tech fit 0 → below the gate → never
 fetched → no text. At one point only 22 of ~2,860 listings had ever been fetched.
 
@@ -647,6 +648,8 @@ score stale, with no extra bookkeeping, when:
 - an adapter supplies richer posting text on ingest,
 - a `likelyClosed` listing reappears in a source (reopened),
 - an adapter supplies a changed deadline,
+- a source names a term the listing doesn't have, on an update or a merge (terms
+  are only ever added, except that a split takes back the ones it brought),
 - a **merge** adopts richer posting text or reopens the target — the same rule
   the plain update path follows. Without it, the merge that first gives a
   listing a real description leaves it scored on its title, and stage 2 is
@@ -820,6 +823,13 @@ run. Any content change rescores the whole catalog on the next run.
 - `companyTier` (points per tier), `location`, `freshness` (half-life),
   `deadlineUrgency` (window), `pay` (the hourly rates that earn nothing and
   everything).
+- `term` — internships only: `from` is the first term of any use. One that names
+  only earlier terms, in its source or its title, is ruled out; one that names
+  none earns `missingFraction`. Ingestion has its own, wider range
+  (`FIRST_TERM` and `LAST_TERM` in `lib/ingestion/terms.ts`), so what `from`
+  rules out stays in the catalog. A role only intern-list has isn't rechecked
+  while it is ruled out, and counts as closed after 12 days; moving `from` back
+  has it checked again.
 - `experience` — full-time only, under `tracks`: what each number of years earns
   and from how many the role is ruled out.
 - `tracks.FULL_TIME` — what differs for full-time roles, laid over everything
@@ -928,7 +938,7 @@ lib/
                            postings are kept) + store.ts (the JobBoard watchlist)
     detail/                posting-page fetchers (Greenhouse, Lever, Ashby, Workday, Oracle Cloud,
                            Workable, generic) + robots/rate-limit/SSRF guard
-    terms.ts               the internship terms that are kept
+    terms.ts               pure: reads and compares internship terms; which ones are kept
     new-grad.ts            pure: is this title software, and is it for new grads
     countries.ts           pure: location text → country codes
     recheck.ts             asks a role's own page, for a source that shows only its newest
@@ -1001,7 +1011,7 @@ What `CLAUDE.md`'s original plan describes, against what exists after Phase 3:
 | "Refresh now" button → worker `/refresh` | Built: a toolbar button whose Server Action POSTs `WORKER_URL/refresh`, polls `/healthz`, reloads the table and reports the new-listing count. Exercised against a stand-in worker in development; **the real app→worker hop over `tracker_net` has not run**. |
 | UI action to split an incorrect merge | Built, and **run against the live catalog**: the three EquipmentShare requisitions that dedup had collapsed into one row are now three listings ranking independently. The two concurrency guards (a racing ingest, two simultaneous splits) are coded and reasoned about but not covered by a test — that needs two interleaved transactions. |
 | "Not applied" = absence of an Application row | Also a `NOT_APPLIED` row holding pre-apply notes or a cover letter. |
-| Detail fetch gated on the score | Gated on **`gateScore`** (tech fit excluded) — the plain score deadlocked. |
+| Detail fetch gated on the score | Gated on **`gateScore`** (tech fit and term excluded) — the plain score deadlocked. |
 | Rank derived for display | **Persisted** on Listing, with movement history. The ↑/↓ indicator is shown only when the listing's own score moved (`scoreMoved`) — 88% of ranked rows carried a cascade move, which told the reader nothing. |
 | Stage 2 adjusts scores | It never ran: the structured-output schema sent `minimum`/`maximum` on an integer, which the Messages API rejects with a 400, so **every** stage-2 call failed while the mocked tests stayed green. Fixed. Since December 2026 it runs on the Claude subscription instead of an API key. |
 | Two curated sources | Plus every company job board on Greenhouse, Lever and Ashby that any listing has linked to, read through its public feed (`lib/ingestion/adapters/job-boards.ts`; about 400 of them before the full-time side doubled that), and two new-grad lists: Simplify's and speedyapply's. Workday and SmartRecruiters feeds are not read. |

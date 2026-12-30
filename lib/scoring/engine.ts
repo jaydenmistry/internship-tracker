@@ -9,6 +9,7 @@
  */
 
 import { deriveCountries } from "@/lib/ingestion/countries";
+import { postingTerms, startsBefore } from "@/lib/ingestion/terms";
 import { COMPONENT_NAMES, type ComponentName, type ScoringConfig } from "@/lib/scoring/config";
 import { parseExperience, type Experience } from "@/lib/scoring/experience";
 import { parsePay, type Pay } from "@/lib/scoring/pay";
@@ -20,7 +21,7 @@ import { parsePay, type Pay } from "@/lib/scoring/pay";
  * on its old score. (Forgetting to bump is not fatal — the time-based
  * staleness window in rescore.ts re-scores everything within a day anyway.)
  */
-export const SCORING_ENGINE_VERSION = 7;
+export const SCORING_ENGINE_VERSION = 8;
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -72,6 +73,7 @@ export interface ScoreResult {
    * listing must not be judged on the very data the fetch exists to collect.
    * Without this the pipeline deadlocks — no text means techFit 0, which keeps
    * the score under the gate, which prevents the fetch that would supply text.
+   * The term is left out for the same reason: often only the posting names it.
    */
   gateScore: number;
   breakdown: Record<string, ComponentScore>;
@@ -358,6 +360,20 @@ function scoreExperience(
   return component((band?.fraction ?? 0) * cfg.maxPoints, cfg.maxPoints, [`asks for ${quote(experience.matched)}`]);
 }
 
+/** The posting's terms that are still of use; one we can't read counts, since it isn't known to be over. */
+const openTerms = (terms: readonly string[], cfg: NonNullable<ScoringConfig["term"]>): string[] =>
+  terms.filter((t) => !startsBefore(t, cfg.from));
+
+function scoreTerm(terms: readonly string[], cfg: NonNullable<ScoringConfig["term"]>): ComponentScore {
+  if (terms.length === 0) {
+    return component(cfg.missingFraction * cfg.maxPoints, cfg.maxPoints, [cfg.missingLabel]);
+  }
+  const open = openTerms(terms, cfg);
+  return open.length > 0
+    ? component(cfg.maxPoints, cfg.maxPoints, [`open for ${open.join(", ")}`])
+    : component(0, cfg.maxPoints, [`only for ${terms.join(", ")}`]);
+}
+
 // ---------------------------------------------------------------------------
 // Disqualifiers
 // ---------------------------------------------------------------------------
@@ -391,6 +407,11 @@ function experienceReason(
   const cfg = config.experience;
   if (!cfg || experience === null || experience.years < cfg.ruledOutFrom) return null;
   return newGradTitle(input, cfg) === null ? `asks for ${experience.years}+ years of experience` : null;
+}
+
+function termReason(terms: readonly string[], config: ScoringConfig): string | null {
+  const cfg = config.term;
+  return cfg && terms.length > 0 && openTerms(terms, cfg).length === 0 ? `only for ${terms.join(", ")}` : null;
 }
 
 function advancedDegreeReasons(input: ScoringInput, config: ScoringConfig): string[] {
@@ -458,6 +479,7 @@ export function scoreListing(
 ): ScoreResult {
   const pay = parsePay(input.salary, input.postingText);
   const experience = config.experience ? parseExperience(input.postingText) : null;
+  const terms = config.term ? postingTerms(input) : [];
   const breakdown: Partial<Record<ComponentName, ComponentScore>> = {
     techFit: scoreTechFit(input, config),
     roleType: scoreRoleType(input, config),
@@ -467,6 +489,7 @@ export function scoreListing(
     deadlineUrgency: scoreDeadlineUrgency(input, config, now),
     pay: scorePay(pay, config),
     ...(config.experience ? { experience: scoreExperience(input, experience, config.experience) } : {}),
+    ...(config.term ? { term: scoreTerm(terms, config.term) } : {}),
   };
 
   const disqualifyReasons: string[] = [
@@ -477,14 +500,16 @@ export function scoreListing(
   if (yearsReason) disqualifyReasons.push(yearsReason);
   const tooLittle = payReason(pay, config);
   if (tooLittle) disqualifyReasons.push(tooLittle);
+  const tooEarly = termReason(terms, config);
+  if (tooEarly) disqualifyReasons.push(tooEarly);
   const authReason = workAuthorizationReason(input, config);
   if (authReason) disqualifyReasons.push(authReason);
   if (input.likelyClosed) disqualifyReasons.push(config.disqualifiers.closed.reason);
 
   let weightSum = 0;
   let weighted = 0;
-  // Same sum with techFit left out entirely — not scored 0, but excluded from
-  // the denominator. See gateScore below.
+  // Same sum with techFit and the term left out entirely — not scored 0, but
+  // excluded from the denominator. See gateScore above.
   let gateWeightSum = 0;
   let gateWeighted = 0;
   for (const name of COMPONENT_NAMES) {
@@ -495,7 +520,7 @@ export function scoreListing(
     const fraction = max > 0 ? points / max : 0;
     weightSum += weight;
     weighted += weight * fraction;
-    if (name !== "techFit") {
+    if (name !== "techFit" && name !== "term") {
       gateWeightSum += weight;
       gateWeighted += weight * fraction;
     }

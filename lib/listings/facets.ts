@@ -25,17 +25,6 @@ export function categoryGroup(category: string | null | undefined): string | nul
   return trimmed;
 }
 
-/** Terms as the filter lists them: "N/A" and blanks dropped, duplicates removed. */
-export function cleanTerms(terms: readonly string[]): string[] {
-  const out: string[] = [];
-  for (const raw of terms) {
-    const term = raw.trim();
-    if (!term || /^n\/?a$/i.test(term) || out.includes(term)) continue;
-    out.push(term);
-  }
-  return out;
-}
-
 const SEASON_ORDER: Record<string, number> = { winter: 0, spring: 1, summer: 2, fall: 3 };
 
 /** "Summer 2027" → a sortable number; anything unrecognised sorts last, by name. */

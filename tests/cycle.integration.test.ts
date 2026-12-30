@@ -23,7 +23,7 @@ function listing(overrides: Partial<NormalizedListing> = {}): NormalizedListing 
     url: "https://boards.greenhouse.io/acme/jobs/4242",
     locations: ["Atlanta, GA"],
     remote: false,
-    terms: ["Summer 2027"],
+    terms: ["Fall 2027"],
     degrees: [],
     active: true,
     companyFaangPlus: true,

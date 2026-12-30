@@ -5,6 +5,7 @@ import { COMPONENT_NAMES, loadScoringConfig, type ComponentName } from "@/lib/sc
 import { buildVocabulary, extractKeywords, matchResume } from "@/lib/resume/match";
 import { getActiveResume } from "@/lib/resume/store";
 import { parseMergeAudit } from "@/lib/ingestion/merge-audit";
+import { postingTerms } from "@/lib/ingestion/terms";
 import { jobrightLink } from "@/lib/listings/query";
 import { loadCompanyPeople, type CompanyPerson } from "@/lib/networking/contacts";
 import type { Track } from "@/lib/tracks";
@@ -281,7 +282,7 @@ export async function loadListingDetail(id: string): Promise<ListingDetail | nul
     minYears: l.minYears,
     sponsorship: l.sponsorship,
     degrees: l.degrees,
-    terms: l.terms,
+    terms: postingTerms(l),
     category: l.category,
     sources: l.sources.map((s) => ({
       source: s.source,

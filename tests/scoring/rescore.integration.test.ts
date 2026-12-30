@@ -101,7 +101,7 @@ describe.skipIf(!hasDb)("scoring orchestration (integration)", () => {
         countries: opts.countries ?? ["US"],
         remote: opts.remote ?? false,
         url: `https://boards.greenhouse.io/acme/jobs/${Math.floor(Math.random() * 1e9)}`,
-        terms: ["Summer 2027"],
+        terms: ["Fall 2027"],
         degrees: opts.degrees ?? [],
         postingText: text,
         postingTextHash: text ? sha256(text) : null,

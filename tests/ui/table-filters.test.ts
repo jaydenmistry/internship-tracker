@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ListingRow } from "@/lib/listings/query";
-import { categoryGroup, cleanTerms, compareTerms } from "@/lib/listings/facets";
+import { categoryGroup, compareTerms } from "@/lib/listings/facets";
 import {
   MAX_VIEWS,
   parseSavedViews,
@@ -334,10 +334,6 @@ describe("facet helpers", () => {
     expect(categoryGroup("Marketing")).toBe("Marketing");
     expect(categoryGroup("  ")).toBeNull();
     expect(categoryGroup(null)).toBeNull();
-  });
-
-  it("drops N/A and duplicate terms", () => {
-    expect(cleanTerms(["N/A", "Summer 2027", " Summer 2027 ", "n/a", ""])).toEqual(["Summer 2027"]);
   });
 
   it("sorts terms chronologically", () => {

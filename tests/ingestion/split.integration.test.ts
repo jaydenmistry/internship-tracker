@@ -205,6 +205,25 @@ describe.skipIf(!hasDb)("splitMerge (integration)", () => {
     expect(child.postingText).toBe(fixtures.internList.qualifications);
   });
 
+  it("takes the term that only the split-out record named with it", async () => {
+    const parentId = await ingestMergedPair();
+    const termsOf = async (id: string) => (await prisma.listing.findUniqueOrThrow({ where: { id } })).terms;
+    const own = simplify(fixtures.simplify).terms;
+    // The record as intern-list has it now, for a term the parent isn't for.
+    await runIngestion({
+      adapterOverride: [fakeAdapter("intern-list", [internList({ ...fixtures.internList, hireTime: "2028-Summer" })])],
+      skipDetail: true,
+      log: quiet,
+      now: T2,
+    });
+    expect(await termsOf(parentId)).toEqual([...own, "Summer 2028"]);
+
+    const result = await splitMerge({ listingId: parentId, source: "intern-list", sourceUid: INTERN_UID, now: SPLIT_AT });
+    if (!result.ok) throw new Error(result.message);
+    expect(await termsOf(parentId)).toEqual(own);
+    expect(await termsOf(result.listingId)).toEqual(["Summer 2028"]);
+  });
+
   it("keeps posting text the parent fetched for itself", async () => {
     // The mirror case: text the parent collected from its OWN posting page is
     // not the departing record's to take back.

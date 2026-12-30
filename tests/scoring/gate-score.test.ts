@@ -38,7 +38,7 @@ function input(overrides: Partial<ScoringInput> = {}): ScoringInput {
     postedAt: new Date("2026-09-09T00:00:00Z"),
     deadline: null,
     likelyClosed: false,
-    terms: ["Summer 2027"],
+    terms: ["Fall 2027"],
     company: company("Stripe", { faangPlus: true }),
     ...overrides,
   };
@@ -89,6 +89,13 @@ describe("gateScore", () => {
     expect(withText.ruleScore).toBeGreaterThan(withoutText.ruleScore);
     // Same listing, same non-techFit components → identical gate score.
     expect(withText.gateScore).toBe(withoutText.gateScore);
+  });
+
+  it("ignores the term, which often only the posting page names", () => {
+    const silent = scoreListing(input({ terms: [] }), config, NOW);
+    const named = scoreListing(input({ terms: ["Fall 2027"] }), config, NOW);
+    expect(named.ruleScore).toBeGreaterThan(silent.ruleScore);
+    expect(named.gateScore).toBe(silent.gateScore);
   });
 
   it("is zero for a disqualified listing, so closed roles are never fetched", () => {

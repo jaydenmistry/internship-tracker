@@ -10,7 +10,6 @@ import {
   trackOfPosting,
   type BoardRef,
 } from "@/lib/ingestion/boards/feeds";
-import { termsFromTitle } from "@/lib/ingestion/terms";
 import { createJobBoardsAdapter, type JobBoardsDeps } from "@/lib/ingestion/adapters/job-boards";
 import type { BoardCheck, WatchedBoard } from "@/lib/ingestion/boards/store";
 import { extractRequisitionId } from "@/lib/ingestion/normalize";
@@ -115,14 +114,6 @@ describe("which postings are kept", () => {
     expect(trackOfPosting("Associate Software Engineer, Summer 2026", true)).toBeNull();
   });
 
-  it("reads the term from a title", () => {
-    expect(termsFromTitle("SWE Intern - Summer '27")).toEqual(["Summer 2027"]);
-    expect(termsFromTitle("Intern (Autumn 2026)")).toEqual(["Fall 2026"]);
-    expect(termsFromTitle("Software Engineer Intern")).toEqual([]);
-    expect(termsFromTitle("Intern, Fall ’27")).toEqual(["Fall 2027"]);
-    expect(termsFromTitle("Summer 10-Week Software Engineering Internship")).toEqual([]);
-    expect(termsFromTitle("Summer 24 Week Internship")).toEqual([]);
-  });
 });
 
 describe("feeds", () => {

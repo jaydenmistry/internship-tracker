@@ -244,10 +244,15 @@ export async function splitMerge(input: SplitMergeInput): Promise<SplitResult> {
           ? { url: canonicalizeUrl(jobrightSource.url), requisitionId: null, detailFetchedAt: null }
           : {};
 
+      // And for the terms: the merge added this record's to the parent's, and
+      // one that was only ever this record's would keep the parent open for it.
+      const ownTerms = termsOf(parent.sources.filter((s) => s.id !== sourceRow.id), registry);
+
       await tx.listing.update({
         where: { id: parent.id },
         data: {
           ...lentLink,
+          ...(ownTerms ? { terms: ownTerms } : {}),
           mergedFrom: { set: remaining },
           // Self-invalidation: the parent lost a source (and possibly the
           // reason it looked richer), so its score is stale.
@@ -283,6 +288,17 @@ export async function splitMerge(input: SplitMergeInput): Promise<SplitResult> {
 }
 
 class SplitConflict extends Error {}
+
+/** Every term these records name, or null when one of them can't be read back. */
+function termsOf(rows: ReadonlyArray<{ source: string; raw: unknown }>, registry: readonly SourceAdapter[]): string[] | null {
+  const terms = new Set<string>();
+  for (const row of rows) {
+    const read = registry.find((a) => a.id === row.source)?.normalizeRecord?.(row.raw);
+    if (!read?.ok) return null;
+    for (const term of read.listing.terms) terms.add(term);
+  }
+  return [...terms];
+}
 
 /**
  * Was this exact entry already split off? The source row is unique on

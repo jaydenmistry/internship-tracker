@@ -10,7 +10,7 @@ import {
 } from "./types";
 import { trackOf, type Track } from "@/lib/tracks";
 import { isInternshipForAnotherTerm, isSoftwareTitle } from "../new-grad";
-import { isForAnotherTerm, isWantedTerm, WANTED_TERMS } from "../terms";
+import { FIRST_TERM, isForAnotherTerm, isWantedTerm, LAST_TERM } from "../terms";
 
 /**
  * Simplify's two lists, SimplifyJobs/Summer2027-Internships and
@@ -67,7 +67,7 @@ const INTERNSHIPS: SimplifyList = {
     return typeof entry.title === "string" && this.wantsTitle(entry.title);
   },
   wantsTitle: (title) => !isForAnotherTerm(title),
-  wanted: `a visible listing for ${WANTED_TERMS.join(", ")}, or for no stated term`,
+  wanted: `a visible listing for ${FIRST_TERM} to ${LAST_TERM}, or for no stated term`,
   // This README is the Summer 2027 list; the other terms have their own.
   readmeTerms: ["Summer 2027"],
 };

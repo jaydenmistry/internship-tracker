@@ -350,7 +350,7 @@ describe("the two searches", () => {
   it("asks about the search the posting is for", async () => {
     const [intern, full] = [await systemFor("INTERNSHIP"), await systemFor("FULL_TIME")];
     expect(intern).toContain("one candidate's internship search");
-    expect(intern).toContain("If it only takes bachelor's students");
+    expect(intern).toContain("class year, start date or country");
     expect(full).toContain("a first\nfull-time job");
     expect(full).toContain("years of professional experience");
     expect(full).not.toMatch(/internship search|class year/);
@@ -359,6 +359,17 @@ describe("the two searches", () => {
       expect(intern).toContain(line);
       expect(full).toContain(line);
     }
+  });
+
+  it("tells an internship's reader when it runs, which the posting often doesn't", async () => {
+    const promptFor = async (track: "INTERNSHIP" | "FULL_TIME", terms: string[]) => {
+      const client = mockClient(json(0, "Fine."));
+      await assessPosting({ ...input, terms }, client, { track });
+      return client.calls[0].prompt;
+    };
+    expect(await promptFor("INTERNSHIP", ["Fall 2027", "Summer 2028"])).toContain("Offered for: Fall 2027, Summer 2028\n");
+    expect(await promptFor("INTERNSHIP", [])).not.toContain("Offered for");
+    expect(await promptFor("FULL_TIME", ["Fall 2027"])).not.toContain("Offered for");
   });
 
   it("keeps their saved answers apart", () => {
@@ -373,7 +384,14 @@ describe("the two searches", () => {
     // measure the new prompt (see createScoringClient) and ask for a re-read.
     const { model, effort, candidate, maxAdjustment, maxPostingTextChars } = configs.INTERNSHIP.llm;
     expect(assessmentKey({ track: "INTERNSHIP", model, effort, candidate, maxAdjustment, maxPostingTextChars })).toBe(
-      "78ad228469ecb3a7",
+      "ae5228122335da92",
+    );
+  });
+
+  it("leaves the full-time question alone when only internships change", () => {
+    const { model, effort, candidate, maxAdjustment, maxPostingTextChars } = configs.FULL_TIME.llm;
+    expect(assessmentKey({ track: "FULL_TIME", model, effort, candidate, maxAdjustment, maxPostingTextChars })).toBe(
+      "1c27b631db0b6c68",
     );
   });
 });

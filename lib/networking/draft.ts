@@ -133,7 +133,7 @@ export interface ThreadMessage {
 
 /** What the student is looking for, so the message asks about the right kind of role. */
 const APPLYING_TO: Record<Track, string> = {
-  INTERNSHIP: "Summer 2027 software engineering internships",
+  INTERNSHIP: "software engineering internships for Fall 2027 and later",
   FULL_TIME: "full-time software engineering roles for new graduates, starting in 2027",
 };
 

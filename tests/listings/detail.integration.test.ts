@@ -65,7 +65,7 @@ describe.skipIf(!hasDb)("loadListingDetail (integration)", () => {
         locations: opts.locations ?? ["Atlanta, GA"],
         countries: (opts.locations ?? ["Atlanta, GA"]).some((l) => /Toronto/.test(l)) ? ["CA"] : ["US"],
         degrees: opts.degrees ?? [],
-        terms: ["Summer 2027"],
+        terms: ["Fall 2027"],
         postingText: text,
         postingTextHash: text ? sha(text) : null,
         postedAt: new Date(),
@@ -92,6 +92,7 @@ describe.skipIf(!hasDb)("loadListingDetail (integration)", () => {
       "freshness",
       "deadlineUrgency",
       "pay",
+      "term",
     ]);
     const sum = d.components.reduce((s, c) => s + c.contribution, 0);
     // Contributions are shown to 1dp, so allow rounding slack.

@@ -39,7 +39,7 @@ function listing(overrides: Partial<ScoringInput> = {}): ScoringInput {
     postedAt: null,
     deadline: null,
     likelyClosed: false,
-    terms: ["Summer 2027"],
+    terms: ["Fall 2027"],
     company: company("Acme"),
     ...overrides,
   };
@@ -418,6 +418,7 @@ describe("disqualifiers — advanced degree", () => {
       "pay",
       "roleType",
       "techFit",
+      "term",
     ]);
     expect(result.breakdown.location.points).toBe(config.location.maxPoints);
   });
@@ -624,6 +625,61 @@ describe("disqualifiers — work authorization", () => {
   });
 });
 
+describe("when an internship runs", () => {
+  const cfg = config.term!;
+  const score = (overrides: Partial<ScoringInput>) => scoreListing(listing(overrides), config, NOW);
+
+  it("rules out one that only runs before the first term of use, and says which", () => {
+    const out = score({ terms: ["Spring 2027", "Summer 2027"] });
+    expect(out.ruleScore).toBe(0);
+    expect(out.disqualifyReasons).toEqual(["only for Spring 2027, Summer 2027"]);
+    expect(out.breakdown.term.points).toBe(0);
+  });
+
+  it("gives everything to one that is open for that term or later", () => {
+    for (const terms of [["Fall 2027"], ["Summer 2027", "Fall 2027"], ["Winter 2028"], ["September 2027"], ["Summer 2028"]]) {
+      const open = score({ terms });
+      expect(open.disqualified, terms.join()).toBe(false);
+      expect(open.breakdown.term.points, terms.join()).toBe(cfg.maxPoints);
+    }
+    expect(score({ terms: ["Summer 2027", "Fall 2027"] }).breakdown.term.evidence).toEqual(["open for Fall 2027"]);
+  });
+
+  it("keeps one that doesn't say, well below the ones that do", () => {
+    const [silent, named] = [score({ terms: [] }), score({ terms: ["Fall 2027"] })];
+    expect(silent.disqualified).toBe(false);
+    expect(silent.breakdown.term).toEqual({
+      points: cfg.missingFraction * cfg.maxPoints,
+      max: cfg.maxPoints,
+      evidence: [cfg.missingLabel],
+    });
+    expect(named.ruleScore - silent.ruleScore).toBeGreaterThanOrEqual(20);
+  });
+
+  it("goes by the title too, so a role isn't lost to a source that leaves its term out", () => {
+    expect(score({ title: "Site Reliability Engineer Intern - 2027 Fall", terms: [] }).breakdown.term.points).toBe(cfg.maxPoints);
+    expect(score({ title: "AI Co-op, Fall 2027", terms: ["July 2027"] }).disqualified).toBe(false);
+    expect(score({ title: "Backend Intern - 2027 Summer", terms: [] }).disqualifyReasons).toEqual(["only for Summer 2027"]);
+  });
+
+  it("doesn't rule out a term it can't read", () => {
+    expect(score({ terms: ["Year-round"] }).disqualified).toBe(false);
+  });
+
+  it("counts Summer 2027 again once the config says so", () => {
+    const back = clone(config);
+    back.term!.from = "Summer 2027";
+    expect(scoreListing(listing({ terms: ["Summer 2027"] }), back, NOW).disqualified).toBe(false);
+    expect(scoreListing(listing({ terms: ["Spring 2027"] }), back, NOW).disqualified).toBe(true);
+  });
+
+  it("doesn't come up for full-time roles", () => {
+    const full = scoreListing(listing({ title: "Software Engineer, New Grad - Summer 2027", terms: ["Summer 2027"] }), configs.FULL_TIME, NOW);
+    expect(full.disqualified).toBe(false);
+    expect(full.breakdown.term).toBeUndefined();
+  });
+});
+
 describe("disqualifiers — closed and sponsorship", () => {
   it("disqualifies a likely-closed posting", () => {
     const result = scoreListing(listing({ likelyClosed: true }), config, NOW);
@@ -692,6 +748,7 @@ describe("weighted sum", () => {
     postedAt: daysBefore(3650),
     deadline: null,
     salary: "Unpaid",
+    terms: [],
     company: company("Nowhere", { tierOverride: 5 }),
   });
 
@@ -802,15 +859,17 @@ describe("golden listings", () => {
     expect(result.breakdown.freshness.points).toBe(70.71); // 0.5^(7/14)
     expect(result.breakdown.deadlineUrgency.points).toBe(0);
     expect(result.breakdown.pay.points).toBe(50); // not listed: the middle of the scale
-    // 30(.53) + 22(1) + 20(1) + 16(1) + 12(.7071) + 6(0) + 5(.5)
-    //   = 15.9+22+20+16+8.49+0+2.5 = 84.89, over the weights' total of 111 = 76.47
-    expect(result.ruleScore).toBe(76);
+    expect(result.breakdown.term.points).toBe(100); // Fall 2027
+    // 30(.53) + 22(1) + 20(1) + 16(1) + 12(.7071) + 6(0) + 5(.5) + 40(1)
+    //   = 15.9+22+20+16+8.49+0+2.5+40 = 124.89, over the weights' total of 151 = 82.71
+    expect(result.ruleScore).toBe(83);
     expect(result.disqualified).toBe(false);
   });
 
   it("golden 2 — title-only mid-tier listing outside the hubs", () => {
     const input = listing({
-      title: "Software Engineering Co-op Spring 2027",
+      title: "Software Engineering Co-op Spring 2028",
+      terms: [],
       category: "Software",
       postingText: null,
       locations: ["Louisville, KY"],
@@ -830,9 +889,10 @@ describe("golden listings", () => {
     expect(result.breakdown.companyTier.points).toBe(50); // default tier 3
     expect(result.breakdown.location.points).toBe(50); // rest of US
     expect(result.breakdown.freshness.points).toBe(25); // two half-lives
-    // 30(0) + 22(.8) + 20(.5) + 16(.5) + 12(.25) + 6(0) + 5(.5)
-    //   = 17.6+10+8+3+2.5 = 41.1, over 111 = 37.03
-    expect(result.ruleScore).toBe(37);
+    expect(result.breakdown.term.points).toBe(100); // the title says Spring 2028
+    // 30(0) + 22(.8) + 20(.5) + 16(.5) + 12(.25) + 6(0) + 5(.5) + 40(1)
+    //   = 17.6+10+8+3+2.5+40 = 81.1, over 151 = 53.71
+    expect(result.ruleScore).toBe(54);
     expect(result.disqualified).toBe(false);
   });
 
@@ -861,9 +921,9 @@ describe("golden listings", () => {
     expect(result.breakdown.freshness.points).toBe(90.57); // 0.5^(2/14)
     expect(result.breakdown.deadlineUrgency.points).toBe(100);
     expect(result.breakdown.pay.points).toBe(77.78); // $55 is 35/45 of the way from $20 to $65
-    // 30(.34) + 22(1) + 20(.75) + 16(1) + 12(.9057) + 6(1) + 5(.7778)
-    //   = 10.2+22+15+16+10.87+6+3.89 = 83.96, over 111 = 75.64
-    expect(result.ruleScore).toBe(76);
+    // 30(.34) + 22(1) + 20(.75) + 16(1) + 12(.9057) + 6(1) + 5(.7778) + 40(1)
+    //   = 10.2+22+15+16+10.87+6+3.89+40 = 123.96, over 151 = 82.09
+    expect(result.ruleScore).toBe(82);
   });
 
   it("golden 4 — Canada-only ML listing: disqualified, breakdown preserved", () => {

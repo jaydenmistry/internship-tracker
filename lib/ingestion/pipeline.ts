@@ -196,6 +196,16 @@ function adoptEmployerLink(
   };
 }
 
+/**
+ * Terms this source names that the listing doesn't have yet. They are added to
+ * the others, never put in their place: a listing is ruled out when none of its
+ * terms is of use, and sources disagree about them.
+ */
+function adoptTerms(current: { terms: string[] } | null | undefined, item: NormalizedListing) {
+  const added = item.terms.filter((t) => !current?.terms.includes(t));
+  return current && added.length > 0 ? { terms: [...current.terms, ...added], scoringConfigHash: null } : {};
+}
+
 /** What the dedup and merge steps read of a listing already in the catalog. */
 const MERGE_TARGET_SELECT = {
   id: true,
@@ -206,6 +216,7 @@ const MERGE_TARGET_SELECT = {
   normalizedTitle: true,
   locations: true,
   remote: true,
+  terms: true,
   postingText: true,
   // Read by the merge path to tell a reopening from a routine re-merge.
   likelyClosed: true,
@@ -257,6 +268,7 @@ async function ingestListing(
         locations: true,
         countries: true,
         remote: true,
+        terms: true,
       },
     });
     const reopened = item.active && current?.likelyClosed === true;
@@ -283,6 +295,7 @@ async function ingestListing(
           ...(item.sponsorship ? { sponsorship: item.sponsorship } : {}),
           ...(countriesChanged ? { countries } : {}),
           ...(reopened || deadlineChanged || countriesChanged ? { scoringConfigHash: null } : {}),
+          ...adoptTerms(current, item),
           ...adoptEmployerLink(current, item),
         },
       }),
@@ -384,6 +397,7 @@ async function ingestListing(
             ? { postingText: item.postingText, postingTextHash: sha256(item.postingText!) }
             : {}),
           ...(adoptsPostingText || reopened ? { scoringConfigHash: null } : {}),
+          ...adoptTerms(target, item),
           ...adoptEmployerLink(target, item),
         },
       }),

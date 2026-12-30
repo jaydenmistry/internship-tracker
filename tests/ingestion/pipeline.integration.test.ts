@@ -414,6 +414,24 @@ describe.skipIf(!hasDb)("ingestion pipeline (integration)", () => {
     expect((await prisma.listing.findFirstOrThrow()).scoringConfigHash).toBe("scored");
   });
 
+  it("adds a term that turns up later, from the same source or another, and has the role scored again", async () => {
+    const run = async (item: NormalizedListing) => {
+      await prisma.listing.updateMany({ data: { scoringConfigHash: "scored" } });
+      await runIngestion({ adapterOverride: [fakeAdapter(item.source, [item])], skipDetail: true, log: quiet });
+      const { terms, scoringConfigHash } = await prisma.listing.findFirstOrThrow();
+      return { terms, scored: scoringConfigHash === "scored" };
+    };
+    await run(listing({ terms: [] }));
+    // The list that merges in second knows when it runs; the first never said.
+    const other = { source: "fake-b", sourceUid: "b-1", url: "https://jobright.ai/jobs/info/abc123" };
+    expect(await run(listing({ ...other, terms: ["Summer 2027"] }))).toEqual({ terms: ["Summer 2027"], scored: false });
+    // The employer opens another term.
+    expect(await run(listing({ ...other, terms: ["Summer 2027", "Fall 2027"] }))).toEqual({ terms: ["Summer 2027", "Fall 2027"], scored: false });
+    // Nothing new, so nothing to score again; and one source's silence takes nothing away.
+    expect(await run(listing({ terms: [] }))).toEqual({ terms: ["Summer 2027", "Fall 2027"], scored: true });
+    expect(await prisma.listing.count()).toBe(1);
+  });
+
   it("saves a role whose source text carries a zero byte", async () => {
     const withZero = listing({
       postingText: "Build\0 services",

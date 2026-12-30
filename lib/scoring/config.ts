@@ -11,6 +11,7 @@ import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { z } from "zod";
+import { isTerm } from "@/lib/ingestion/terms";
 import { TRACKS, type Track } from "@/lib/tracks";
 
 // ---------------------------------------------------------------------------
@@ -69,6 +70,7 @@ export const WeightsSchema = z.object({
   deadlineUrgency: z.number().min(0).optional(),
   pay: z.number().min(0).optional(),
   experience: z.number().min(0).optional(),
+  term: z.number().min(0).optional(),
 });
 
 export const ScoringConfigSchema = z.object({
@@ -157,6 +159,16 @@ export const ScoringConfigSchema = z.object({
       missingLabel: z.string().min(1),
     })
     .optional(),
+  /** When an internship runs. Left out where it doesn't apply. */
+  term: z
+    .object({
+      maxPoints: z.number().positive(),
+      /** The first term of any use. A posting that names only earlier ones is ruled out. */
+      from: z.string().refine(isTerm, { message: 'not a term like "Fall 2027"' }),
+      missingFraction: FractionSchema,
+      missingLabel: z.string().min(1),
+    })
+    .optional(),
   disqualifiers: z.object({
     advancedDegrees: z.object({
       reasonPrefix: z.string().optional(),
@@ -231,6 +243,7 @@ export const COMPONENT_NAMES = [
   "deadlineUrgency",
   "pay",
   "experience",
+  "term",
 ] as const satisfies readonly ComponentName[];
 
 // ---------------------------------------------------------------------------

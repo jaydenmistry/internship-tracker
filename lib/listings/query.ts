@@ -1,6 +1,7 @@
 import { prisma } from "@/lib/db";
 import type { AppStatus } from "@/generated/prisma/enums";
-import { categoryGroup, cleanTerms } from "@/lib/listings/facets";
+import { postingTerms } from "@/lib/ingestion/terms";
+import { categoryGroup } from "@/lib/listings/facets";
 import { primaryLocation } from "@/lib/listings/location";
 import { countMergeEntries } from "@/lib/ingestion/merge-audit";
 import { canonicalizeUrl, isJobrightUrl } from "@/lib/ingestion/normalize";
@@ -56,7 +57,7 @@ export interface ListingRow {
   inUS: boolean;
   /** Category folded to one name per group across sources (`categoryGroup`). */
   category: string | null;
-  /** Terms such as "Summer 2027", with "N/A" dropped. */
+  /** Terms such as "Summer 2027", from the source or the title. */
   terms: string[];
   /** The apply link: the employer's own page whenever any source has it. */
   url: string;
@@ -167,7 +168,7 @@ export async function loadListingRows({ track, includeClosed = false }: ListingR
     remote: l.remote,
     inUS: l.countries.includes("US"),
     category: categoryGroup(l.category),
-    terms: cleanTerms(l.terms),
+    terms: postingTerms(l),
     url: l.url,
     jobrightUrl: jobrightLink(l.url, l.sources),
     score: l.finalScore,
