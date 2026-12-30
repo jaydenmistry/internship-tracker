@@ -152,13 +152,13 @@ function renderItem(l: AlertListing, o: BuildOptions, markdown: boolean): string
 // ---------------------------------------------------------------------------
 
 /**
- * Never alert on a listing the user has cleared, one the engine disqualified,
- * or one that has vanished from every source. Applied to EVERY kind — the
- * database queries filter these too, but a builder that only worked because
- * its caller filtered first is a trap for the next caller.
+ * Never alert on a listing the user has cleared or already dealt with, one the
+ * engine disqualified, or one that has vanished from every source. Applied to
+ * EVERY kind — the database queries filter most of these too, but a builder that
+ * only worked because its caller filtered first is a trap for the next caller.
  */
 export function isAlertable(l: AlertListing): boolean {
-  return !l.dismissed && !l.disqualified && !l.likelyClosed;
+  return !l.dismissed && !l.disqualified && !l.likelyClosed && !l.applied;
 }
 
 /** Whether a listing's score reaches its track's minimum of this kind. */
@@ -210,6 +210,8 @@ function renderFollowUp(f: AlertFollowUp, o: BuildOptions, markdown: boolean): s
 
 interface DigestSection {
   headline: string;
+  eligible: AlertListing[];
+  /** The first of them; the rest are counted. */
   shown: AlertListing[];
   hidden: number;
 }
@@ -220,9 +222,10 @@ const DIGEST_NOUNS: Record<Track, [one: string, many: string]> = {
 };
 
 /**
- * Listings first seen inside the lookback window that score at or above their
+ * Listings found inside the lookback window that score at or above their
  * track's digest minimum, internships before full-time roles, plus the
- * networking follow-ups due today or earlier.
+ * networking follow-ups due today or earlier. Listings an earlier digest told
+ * about are for the caller to leave out (send.ts does, for each channel).
  * Returns null only when BOTH are empty — an empty digest is noise, and
  * sending one would burn the day's dedupe key.
  *
@@ -236,7 +239,7 @@ export function buildDailyDigest(
   o: BuildOptions,
   followUps: readonly AlertFollowUp[] = [],
 ): BuiltAlert | null {
-  const cutoff = o.now.getTime() - settings.digestLookbackHours * 3_600_000;
+  const cutoff = o.now.getTime() - settings.digestLookbackDays * 86_400_000;
   const sections = TRACKS.flatMap((track): DigestSection[] => {
     const min = minimumsFor(settings, track);
     const eligible = listings
@@ -250,9 +253,8 @@ export function buildDailyDigest(
     const shown = eligible.slice(0, settings.maxItemsPerDigest);
     return [
       {
-        headline:
-          `${eligible.length} new ${eligible.length === 1 ? one : many} scoring ${min.digest}+ ` +
-          `(last ${settings.digestLookbackHours}h)`,
+        headline: `${eligible.length} new ${eligible.length === 1 ? one : many} scoring ${min.digest}+`,
+        eligible,
         shown,
         hidden: eligible.length - shown.length,
       },
@@ -279,7 +281,7 @@ export function buildDailyDigest(
     kind: "DAILY_DIGEST",
     baseKey: baseKeys.dailyDigest(o.now, o.timeZone),
     listingId: null,
-    listingIds: sections.flatMap((s) => s.shown.map((l) => l.id)),
+    listingIds: sections.flatMap((s) => s.eligible.map((l) => l.id)),
     subject: `Daily digest: ${headline}`,
     // Follow-ups go FIRST: they're short (capped) and actionable, and the
     // Discord channel truncates at 2,000 characters — after the listings they
@@ -405,7 +407,7 @@ export function buildClosingSoonAlerts(
 ): BuiltAlert[] {
   return listings
     .filter((l) => {
-      if (!isAlertable(l) || l.applied || l.deadline === null) return false;
+      if (!isAlertable(l) || l.deadline === null) return false;
       const days = calendarDaysBetween(o.now, l.deadline, o.timeZone);
       if (days < 0 || days > settings.closingSoonDays) return false;
       return l.saved || reaches(l, settings, "high");

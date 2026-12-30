@@ -93,6 +93,10 @@ describe.skipIf(!hasDb)("alert sending + AlertLog (integration)", () => {
   const run = (kind: Parameters<typeof send.sendAlerts>[0], channels: AlertChannelSender[], s = settings()) =>
     send.sendAlerts(kind, { now: NOW, timeZone: TZ, settings: s, channels, log: () => {} });
 
+  /** The digest of a given day, at noon. */
+  const digestOn = (day: string, channels: AlertChannelSender[], log: (m: string) => void = () => {}) =>
+    send.sendAlerts("DAILY_DIGEST", { now: new Date(`${day}T12:00:00Z`), timeZone: TZ, settings: settings(), channels, log });
+
   it("records one AlertLog row per channel, only after the send succeeds", async () => {
     const listing = await seedListing({ score: 95 });
     const discord = fakeChannel("DISCORD");
@@ -182,7 +186,7 @@ describe.skipIf(!hasDb)("alert sending + AlertLog (integration)", () => {
 
     const first = await run("DAILY_DIGEST", [discord.sender], s);
     expect(first.sent).toBe(1);
-    expect((await prisma.alertLog.findFirst())?.dedupeKey).toBe("DAILY_DIGEST:DISCORD:2026-09-20");
+    expect((await prisma.alertLog.findFirst({ where: { listingId: null } }))?.dedupeKey).toBe("DAILY_DIGEST:DISCORD:2026-09-20");
 
     // A new listing the same day does not earn a second digest.
     await seedListing({ score: 99 });
@@ -190,16 +194,82 @@ describe.skipIf(!hasDb)("alert sending + AlertLog (integration)", () => {
     expect(again.sent).toBe(0);
     expect(again.alreadySent).toBe(1);
 
-    // The next day does — for a listing that is new within ITS lookback.
-    await seedListing({ score: 91, firstSeen: new Date("2026-09-21T06:00:00Z") });
-    const tomorrow = await send.sendAlerts("DAILY_DIGEST", {
-      now: new Date("2026-09-21T12:00:00Z"),
-      timeZone: TZ,
-      settings: s,
-      channels: [discord.sender],
-      log: () => {},
-    });
+    // It waits for the next day's, which has only that one: the first was told.
+    const tomorrow = await digestOn("2026-09-21", [discord.sender]);
     expect(tomorrow.sent).toBe(1);
+    expect(discord.state.sent[1].subject).toBe("Daily digest: 1 new role scoring 70+");
+  });
+
+  it("puts a role in the first digest after its score gets there, and in no other", async () => {
+    const early = await seedListing({ score: 90 });
+    // Found the same morning, but Claude hasn't read it yet.
+    const late = await seedListing({ score: 55 });
+    const discord = fakeChannel("DISCORD");
+    const told = () => discord.state.sent.map((a) => a.listingIds);
+
+    await digestOn("2026-09-20", [discord.sender]);
+    expect(told()).toEqual([[early.id]]);
+
+    await prisma.listing.update({ where: { id: late.id }, data: { finalScore: 75 } });
+    await digestOn("2026-09-23", [discord.sender]);
+    expect(told()).toEqual([[early.id], [late.id]]);
+
+    // Nothing left to tell: no message, but a line in the log.
+    const lines: string[] = [];
+    const empty = await digestOn("2026-09-24", [discord.sender], (m) => lines.push(m));
+    expect(empty.built).toBe(0);
+    expect(lines).toEqual(["[alerts] DAILY_DIGEST: 0 sent · nothing new reaches the thresholds"]);
+    expect(discord.state.sent).toHaveLength(2);
+  });
+
+  it("gives a channel that failed this morning the same digest later in the day", async () => {
+    const listing = await seedListing({ score: 90 });
+    const [discord, email] = [fakeChannel("DISCORD"), fakeChannel("EMAIL")];
+    email.state.failing = true;
+    expect((await digestOn("2026-09-20", [discord.sender, email.sender])).sent).toBe(1);
+
+    email.state.failing = false;
+    const retried = await digestOn("2026-09-20", [discord.sender, email.sender]);
+    expect(retried.sent).toBe(1);
+    expect(discord.state.sent).toHaveLength(1);
+    expect(email.state.sent.map((a) => a.listingIds)).toEqual([[listing.id]]);
+    expect((await digestOn("2026-09-21", [discord.sender, email.sender])).built).toBe(0);
+  });
+
+  it("catches a channel up on what it missed, whatever the other one told", async () => {
+    const morning = await seedListing({ score: 90 });
+    const [discord, email] = [fakeChannel("DISCORD"), fakeChannel("EMAIL")];
+    const both = [discord.sender, email.sender];
+    const ids = (c: ReturnType<typeof fakeChannel>) => c.state.sent.map((a) => a.listingIds);
+    email.state.failing = true;
+    await digestOn("2026-09-20", both);
+    email.state.failing = false;
+
+    // Found after Discord's digest, and in the one email gets that afternoon.
+    const noon = await seedListing({ score: 80 });
+    await digestOn("2026-09-20", both);
+    expect(ids(email)).toEqual([[morning.id, noon.id]]);
+    expect(ids(discord)).toEqual([[morning.id]]);
+
+    await digestOn("2026-09-21", both);
+    expect(ids(discord)).toEqual([[morning.id], [noon.id]]);
+    expect(ids(email)).toHaveLength(1);
+  });
+
+  it("sends both channels their digest even when only one alert a run is allowed", async () => {
+    await seedListing({ score: 90 });
+    const [discord, email] = [fakeChannel("DISCORD"), fakeChannel("EMAIL")];
+    const result = await run("DAILY_DIGEST", [discord.sender, email.sender], settings({ maxAlertsPerRun: 1 }));
+    expect(result).toMatchObject({ sent: 2, capped: 0 });
+  });
+
+  it("shows the digest itself in the log on /alerts, not each role in it", async () => {
+    await seedListing({ score: 90 });
+    await seedListing({ score: 80 });
+    await digestOn("2026-09-20", [fakeChannel("DISCORD").sender]);
+    expect(await prisma.alertLog.count()).toBe(3);
+    const recent = await (await import("@/lib/alerts/data")).loadRecentAlerts();
+    expect(recent.map((r) => r.dedupeKey)).toEqual(["DAILY_DIGEST:DISCORD:2026-09-20"]);
   });
 
   it("re-alerts closing-soon when the deadline moves", async () => {

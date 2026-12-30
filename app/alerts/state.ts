@@ -15,7 +15,7 @@ export const KIND_LABELS: Record<AlertKind, string> = {
 };
 
 export const KIND_BLURBS: Record<AlertKind, string> = {
-  DAILY_DIGEST: "New listings from the last lookback window that clear the digest score.",
+  DAILY_DIGEST: "Roles that clear the digest score and haven't been in a digest yet.",
   HIGH_SCORE: "Fires as soon as a listing lands at or above the high-score threshold.",
   CLOSING_SOON: "Saved or high-scoring roles with a deadline in the window and no application.",
 };
@@ -51,12 +51,12 @@ export const NUMBER_FIELDS: NumberField[] = [
     max: 100,
   },
   {
-    key: "digestLookbackHours",
+    key: "digestLookbackDays",
     label: "Digest lookback",
-    hint: "How far back “new” reaches when the digest is built.",
+    hint: "How long after it was found a role can still make the digest, if its score only now gets there.",
     min: 1,
-    max: 168,
-    unit: "hours",
+    max: 60,
+    unit: "days",
   },
   {
     key: "highScoreMin",

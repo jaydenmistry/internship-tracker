@@ -69,7 +69,10 @@ export interface BuiltAlert {
   baseKey: string;
   /** The listing this alert is about; null for the digest, which spans many. */
   listingId: string | null;
-  /** Every listing named in the body — used for logging, not for dedupe. */
+  /**
+   * Every listing it tells about: named, or in the digest's "…and N more". A
+   * digest's go in AlertLog too, so that a later one leaves them out.
+   */
   listingIds: string[];
   /** Email subject; also the one-line summary shown in the UI. */
   subject: string;

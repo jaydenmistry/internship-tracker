@@ -101,7 +101,7 @@ export async function loadAlertCandidates(
   now: Date = new Date(),
 ): Promise<AlertListing[]> {
   if (kind === "DAILY_DIGEST") {
-    const cutoff = new Date(now.getTime() - settings.digestLookbackHours * 3_600_000);
+    const cutoff = new Date(now.getTime() - settings.digestLookbackDays * 86_400_000);
     const rows = await prisma.listing.findMany({
       where: { ...ALERTABLE, OR: scoring(settings, "digest"), firstSeen: { gte: cutoff } },
       select: SELECT,
@@ -187,6 +187,8 @@ function formatSentAt(d: Date, timeZone?: string): string {
 export async function loadRecentAlerts(limit = 50): Promise<RecentAlert[]> {
   const timeZone = process.env.ALERT_TIMEZONE?.trim() || undefined;
   const rows = await prisma.alertLog.findMany({
+    // Not the rows that record which listings a digest told about.
+    where: { NOT: { kind: "DAILY_DIGEST", listingId: { not: null } } },
     orderBy: { sentAt: "desc" },
     take: Math.min(Math.max(limit, 1), 200),
   });

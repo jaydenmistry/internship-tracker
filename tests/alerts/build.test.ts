@@ -19,6 +19,7 @@ describe("eligibility (every kind)", () => {
     { flag: "dismissed", l: listing({ id: "d", score: 99, dismissed: true }) },
     { flag: "disqualified", l: listing({ id: "q", score: 99, disqualified: true }) },
     { flag: "likelyClosed", l: listing({ id: "c", score: 99, likelyClosed: true }) },
+    { flag: "applied", l: listing({ id: "a", score: 99, applied: true }) },
   ];
 
   for (const { flag, l } of excluded) {
@@ -35,9 +36,9 @@ describe("eligibility (every kind)", () => {
 });
 
 describe("buildDailyDigest", () => {
-  const s = settings({ digestMinScore: 70, digestLookbackHours: 24 });
+  const s = settings({ digestMinScore: 70, digestLookbackDays: 1 });
 
-  it("includes listings first seen inside the lookback that clear the score", () => {
+  it("includes listings found inside the lookback that clear the score", () => {
     const digest = buildDailyDigest(
       [
         listing({ id: "in", score: 88, firstSeen: new Date("2026-09-20T02:00:00Z") }),
@@ -65,8 +66,10 @@ describe("buildDailyDigest", () => {
     const many = [40, 95, 80, 90, 75].map((score, i) => listing({ id: `l${i}`, score }));
     const digest = buildDailyDigest(many, settings({ digestMinScore: 70, maxItemsPerDigest: 2 }), o)!;
 
-    expect(digest.listingIds).toEqual(["l1", "l3"]); // 95, then 90
+    expect(digest.text.match(/example\.test\/l\d/g)).toEqual(["example.test/l1", "example.test/l3"]); // 95, then 90
     expect(digest.text).toContain("…and 2 more in the app.");
+    // The counted ones have been told about too, so tomorrow's digest leaves them out.
+    expect(digest.listingIds).toEqual(["l1", "l3", "l2", "l4"]);
     expect(digest.subject).toContain("4 new roles");
   });
 
@@ -291,10 +294,10 @@ describe("full-time roles", () => {
     const d = buildDailyDigest([full("f"), listing({ id: "i", score: 80 })], on, o)!;
     expect(d.listingIds).toEqual(["i", "f"]);
     expect(d.subject).toBe(
-      "Daily digest: 1 new role scoring 70+ (last 24h) · 1 new full-time role scoring 75+ (last 24h)",
+      "Daily digest: 1 new role scoring 70+ · 1 new full-time role scoring 75+",
     );
-    expect(d.text.indexOf("1 new role scoring 70+ (last 24h):")).toBeLessThan(d.text.indexOf("Software Engineer Intern"));
-    expect(d.discord).toContain("**1 new full-time role scoring 75+ (last 24h)**");
+    expect(d.text.indexOf("1 new role scoring 70+:")).toBeLessThan(d.text.indexOf("Software Engineer Intern"));
+    expect(d.discord).toContain("**1 new full-time role scoring 75+**");
   });
 
   it("still reach Discord when there are more internships than fit", () => {
@@ -341,7 +344,7 @@ describe("digest follow-ups", () => {
 
   it("puts both in the headline and keeps the one-per-day dedupe key", () => {
     const d = buildDailyDigest([listing({ id: "a", score: 90 })], s, o, [fu(), fu({ contactId: "c2" })])!;
-    expect(d.subject).toMatch(/^Daily digest: 1 new role scoring 70\+ \(last 24h\) · 2 follow-ups due$/);
+    expect(d.subject).toBe("Daily digest: 1 new role scoring 70+ · 2 follow-ups due");
     expect(d.baseKey).toBe(buildDailyDigest([listing({ id: "a", score: 90 })], s, o)!.baseKey);
   });
 

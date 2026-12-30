@@ -486,7 +486,11 @@ Scoring weights live in `config/scoring.json` and never here.
 **AlertLog** — alert de-duplication (`dedupeKey` unique, and `channel` is part
 of the key, so the same alert to Discord and email is two rows). **Written only
 after a successful send**: recording first would dedupe a failed alert away
-permanently.
+permanently. A digest writes one row for itself (`listingId` null) and one for
+every role it told about, named or only counted. Later digests on that channel
+leave those out, so each role is in exactly one: the first after its score
+reaches the minimum, up to `digestLookbackDays` after it was found. A channel
+that was down catches up the next day. `/alerts` lists only the digest.
 
 **Contact** / **OutreachMessage** — networking (`docs/NETWORKING_PLAN.md`;
 all four phases are built: contacts, the message log, follow-ups, drafting,
@@ -839,7 +843,8 @@ run. Any content change rescores the whole catalog on the next run.
 Bump it when scoring logic changes (see above).
 
 **`Setting` table — no restart by design.** Holds the alert thresholds edited at
-`/alerts`: digest and high-score minimums, the closing-soon window, per-channel
+`/alerts`: digest and high-score minimums, how long after it was found a role can
+still make the digest, the closing-soon window, per-channel
 enable flags, and the per-run send cap. Read through `lib/alerts/config.ts`,
 which Zod-validates and falls back to defaults.
 

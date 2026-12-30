@@ -18,8 +18,12 @@ export const ALERT_SETTINGS_KEY = "alerts.thresholds";
 export const AlertSettingsSchema = z.object({
   /** Minimum finalScore for a listing to appear in the daily digest. */
   digestMinScore: z.number().int().min(0).max(100).default(70),
-  /** How far back "new" reaches for the digest, in hours. */
-  digestLookbackHours: z.number().int().min(1).max(168).default(24),
+  /**
+   * How long after it was found a role can still make the digest, in days. Each
+   * is told once, so this is for one whose score gets there late: Claude may not
+   * read it for days when the plan's limits are used up.
+   */
+  digestLookbackDays: z.number().int().min(1).max(60).default(14),
   /** At or above this finalScore, a listing gets an immediate alert. */
   highScoreMin: z.number().int().min(0).max(100).default(85),
   /** A deadline this many calendar days out (or fewer) is "closing soon". */

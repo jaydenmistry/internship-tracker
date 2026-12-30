@@ -61,7 +61,7 @@ function describe(result: SendAlertsResult): string {
   if (result.sent > 0) {
     parts.push(`Sent ${result.sent} ${result.sent === 1 ? "message" : "messages"}.`);
   } else if (result.built === 0) {
-    parts.push("Nothing matched the current thresholds, so there was nothing to send.");
+    parts.push("Nothing new reaches the current thresholds, so there was nothing to send.");
   } else if (result.alreadySent > 0) {
     parts.push("Nothing new to send.");
   } else if (result.unavailable.length > 0 && result.failures.length === 0) {

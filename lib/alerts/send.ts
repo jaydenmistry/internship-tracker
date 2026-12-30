@@ -144,17 +144,30 @@ export async function sendAlerts(
   const listings = opts.listings ?? (await loadAlertCandidates(kind, settings, now));
   const followUps =
     kind !== "DAILY_DIGEST" ? [] : (opts.followUps ?? (await loadDigestFollowUps(now, opts.timeZone, log)));
-  const alerts = buildAlerts(
-    kind,
-    listings,
-    settings,
-    { now, timeZone: opts.timeZone, appUrl: process.env.APP_URL?.trim() || undefined },
-    followUps,
-  );
+  const build = (from: AlertListing[]) =>
+    buildAlerts(
+      kind,
+      from,
+      settings,
+      { now, timeZone: opts.timeZone, appUrl: process.env.APP_URL?.trim() || undefined },
+      followUps,
+    );
+  // Every channel gets the same alerts, except digests: each has the roles that
+  // channel hasn't told about yet, so one that was down for a day catches up.
+  const batches: Array<{ alerts: BuiltAlert[]; senders: AlertChannelSender[] }> = [];
+  if (kind === "DAILY_DIGEST" && senders.length > 0) {
+    const told = await alreadyLogged(listings.flatMap((l) => senders.map((s) => dedupeKey(kind, l.id, s.channel))));
+    for (const s of senders) {
+      batches.push({ alerts: build(listings.filter((l) => !told.has(dedupeKey(kind, l.id, s.channel)))), senders: [s] });
+    }
+  } else {
+    batches.push({ alerts: build(listings), senders });
+  }
+  const built = batches.reduce((n, b) => n + b.alerts.length, 0);
 
   const result: SendAlertsResult = {
     kind,
-    built: alerts.length,
+    built,
     sent: 0,
     alreadySent: 0,
     capped: 0,
@@ -162,29 +175,30 @@ export async function sendAlerts(
     unavailable,
   };
 
-  if (alerts.length === 0 || senders.length === 0) return result;
+  if (built === 0 || senders.length === 0) {
+    // Logged too: silence would look just like a job that never ran.
+    log(`[alerts] ${summarize(result)}`);
+    return result;
+  }
 
   // One query for every (alert, channel) pair this run could produce.
-  const keys = alerts.flatMap((a) => senders.map((s) => dedupeKey(a.kind, a.baseKey, s.channel)));
-  const existing = new Set(
-    (
-      await prisma.alertLog.findMany({
-        where: { dedupeKey: { in: keys } },
-        select: { dedupeKey: true },
-      })
-    ).map((r) => r.dedupeKey),
+  const existing = await alreadyLogged(
+    batches.flatMap((b) => b.alerts.flatMap((a) => b.senders.map((s) => dedupeKey(a.kind, a.baseKey, s.channel)))),
   );
 
   // Dedupe BEFORE the cap. Capping first would pick the same already-sent top N
   // on every run and nothing below it would ever go out.
   const pending: Array<{ alert: BuiltAlert; senders: AlertChannelSender[] }> = [];
-  for (const alert of alerts) {
-    const need = senders.filter((s) => !existing.has(dedupeKey(alert.kind, alert.baseKey, s.channel)));
-    result.alreadySent += senders.length - need.length;
-    if (need.length > 0) pending.push({ alert, senders: need });
+  for (const { alerts, senders: targets } of batches) {
+    for (const alert of alerts) {
+      const need = targets.filter((s) => !existing.has(dedupeKey(alert.kind, alert.baseKey, s.channel)));
+      result.alreadySent += targets.length - need.length;
+      if (need.length > 0) pending.push({ alert, senders: need });
+    }
   }
 
-  const limited = pending.slice(0, settings.maxAlertsPerRun);
+  // The cap is for alerts about one listing each; a digest is one per channel at most.
+  const limited = kind === "DAILY_DIGEST" ? pending : pending.slice(0, settings.maxAlertsPerRun);
   result.capped = pending.length - limited.length;
 
   for (const { alert, senders: targets } of limited) {
@@ -205,13 +219,15 @@ export async function sendAlerts(
 
       result.sent += 1;
       try {
-        await prisma.alertLog.create({
-          data: {
-            kind: alert.kind,
-            channel: sender.channel,
-            listingId: alert.listingId,
-            dedupeKey: key,
-          },
+        const sent = { kind: alert.kind, channel: sender.channel, sentAt: now };
+        // A digest has no listing of its own, so what it told gets a row each.
+        const told = alert.listingId === null ? alert.listingIds : [];
+        await prisma.alertLog.createMany({
+          data: [
+            { ...sent, listingId: alert.listingId, dedupeKey: key },
+            ...told.map((id) => ({ ...sent, listingId: id, dedupeKey: dedupeKey(alert.kind, id, sender.channel) })),
+          ],
+          skipDuplicates: true,
         });
       } catch (err) {
         // Delivered but not recorded: the opposite failure, and it can only
@@ -230,6 +246,12 @@ export async function sendAlerts(
 
   log(`[alerts] ${summarize(result)}`);
   return result;
+}
+
+/** Which of these keys AlertLog already has. */
+async function alreadyLogged(keys: string[]): Promise<Set<string>> {
+  const rows = await prisma.alertLog.findMany({ where: { dedupeKey: { in: keys } }, select: { dedupeKey: true } });
+  return new Set(rows.map((r) => r.dedupeKey));
 }
 
 /**
@@ -255,7 +277,7 @@ async function loadDigestFollowUps(
 /** One line, safe to log and to show in the UI. Never names a credential. */
 export function summarize(result: SendAlertsResult): string {
   const parts = [`${result.kind}: ${result.sent} sent`];
-  if (result.built === 0) parts.push("nothing matched the thresholds");
+  if (result.built === 0) parts.push("nothing new reaches the thresholds");
   if (result.alreadySent > 0) parts.push(`${result.alreadySent} already sent (deduped)`);
   if (result.capped > 0) parts.push(`${result.capped} held for the next run`);
   for (const u of result.unavailable) parts.push(`${u.channel} skipped (${u.reason})`);
