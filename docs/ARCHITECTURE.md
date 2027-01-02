@@ -136,7 +136,7 @@ so is the resume unless a side has its own.
 - What differs for full-time: an `experience` component (below), location
   counting for nothing within the US, yearly pay on its own scale (nothing at
   $120,000 or less, and out when the range never reaches $90,000), a source saying a master's or PhD is needed rules the role out
-  (the bachelor's is all the user holds when a 2027 role starts; Claude catches
+  (a bachelor's is all the user will hold when one starts; Claude catches
   the ones only the text says), so do senior and level II+ titles,
   remote work abroad isn't exempt from the country rule, Claude reads from a rule
   score of 47, and `llm.candidate` describes a new graduate.
