@@ -307,10 +307,10 @@ export async function assessPosting(
  * Full-time, on 81 picked for hard cases: all 20 answers on the 10 they can't
  * take ruled them out, none of the 120 on the 60 they can take did, 0.8 points
  * apart. That prompt over-uses "Check:", on 13 of the 60 answers about a role
- * with nothing left open. Its first live run then
- * turned down a role for "Summer/Fall 2027" graduates because May is spring, so
- * the candidate's lines now say which graduates they count as; all 15 postings
- * worded like that came out right afterwards, and the other results held.
+ * with nothing left open. Its first live run then misread a range of graduation
+ * dates and turned down a role it shouldn't have, so the candidate's lines now
+ * say which graduates they count as; all 15 postings worded like that came out
+ * right afterwards, and the other results held.
  *
  * An earlier set of 41 postings compared models. On the old prompt, which never
  * said when the candidate graduates, Haiku 4.5 ruled out 5 of 26 answers it

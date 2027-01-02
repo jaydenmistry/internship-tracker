@@ -414,10 +414,12 @@ left; ask again for the new version. To cancel it outright, delete the
 `scoring.reread` row from the `Setting` table and restart the worker.
 
 `config/candidate.private.txt` holds what Claude should know about you that a
-public repo shouldn't, one statement per line, such as your citizenship. Git and
-the image build both ignore it. Create it on the server, next to `scoring.json`,
-readable by uid 1000 (the containers' user); one they can't read stops scoring
-with an error.
+public repo shouldn't, one statement per line, such as your citizenship. Lines
+under an `[INTERNSHIP]` or `[FULL_TIME]` heading are for that side only, such as
+when you graduate, and go where its `llm.candidate` says `@private`; lines above
+any heading are for both. Git and the image build both ignore it. Create it on
+the server, next to `scoring.json`, readable by uid 1000 (the containers' user);
+one they can't read stops scoring with an error.
 
 ## Changing the database password later
 

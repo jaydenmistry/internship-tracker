@@ -2,7 +2,13 @@ import { prisma } from "@/lib/db";
 import { qualifiedTable } from "@/lib/sql";
 import type { Prisma } from "@/generated/prisma/client";
 import { rateNewCompanies } from "@/lib/scoring/company";
-import { loadPrivateCandidate, loadScoringConfig, type ScoringConfig } from "@/lib/scoring/config";
+import {
+  candidateLines,
+  loadPrivateCandidate,
+  loadScoringConfig,
+  type PrivateCandidate,
+  type ScoringConfig,
+} from "@/lib/scoring/config";
 import { scoreListing, SCORING_ENGINE_VERSION, type ScoringInput } from "@/lib/scoring/engine";
 import { postingTerms } from "@/lib/ingestion/terms";
 import { assessmentKey, assessPosting, createScoringClient, type AssessOptions, type LlmClient } from "@/lib/scoring/llm";
@@ -35,9 +41,11 @@ export interface OrchestrationSettings {
   llmOptions: Required<AssessOptions>;
 }
 
+const NOTHING_PRIVATE: PrivateCandidate = { both: [], INTERNSHIP: [], FULL_TIME: [] };
+
 export function orchestrationSettings(
   config: ScoringConfig,
-  privateCandidate: readonly string[] = [],
+  privateCandidate: PrivateCandidate = NOTHING_PRIVATE,
   track: Track = DEFAULT_TRACK,
 ): OrchestrationSettings {
   return {
@@ -48,7 +56,7 @@ export function orchestrationSettings(
       track,
       model: config.llm.model,
       effort: config.llm.effort,
-      candidate: [...config.llm.candidate, ...privateCandidate],
+      candidate: candidateLines(config.llm.candidate, privateCandidate, track),
       maxAdjustment: config.llm.maxAdjustment,
       maxPostingTextChars: config.llm.maxPostingTextChars,
       maxRationaleChars: config.llm.maxRationaleChars,
@@ -62,7 +70,7 @@ export type TrackSettings = Record<Track, OrchestrationSettings>;
 
 export function trackSettings(
   configs: Record<Track, ScoringConfig>,
-  privateCandidate: readonly string[] = [],
+  privateCandidate: PrivateCandidate = NOTHING_PRIVATE,
 ): TrackSettings {
   return {
     INTERNSHIP: orchestrationSettings(configs.INTERNSHIP, privateCandidate, "INTERNSHIP"),

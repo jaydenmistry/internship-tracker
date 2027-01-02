@@ -6,6 +6,7 @@ import {
   COMPONENT_NAMES,
   SCORING_CONFIG_PATH,
   ScoringConfigError,
+  candidateLines,
   hashScoringConfig,
   loadPrivateCandidate,
   loadScoringConfig,
@@ -45,7 +46,7 @@ describe("loadPrivateCandidate — what the public repo shouldn't say about the 
   it("reads candidate.private.txt beside the config, skipping blanks and # comments", () => {
     const seen: string[] = [];
     const lines = loadPrivateCandidate(reader("# never committed\n\n  A line.  \nAnother.\n", seen));
-    expect(lines).toEqual(["A line.", "Another."]);
+    expect(lines).toEqual({ both: ["A line.", "Another."], INTERNSHIP: [], FULL_TIME: [] });
     expect(seen).toEqual([path.join(path.dirname(SHIPPED_PATH), "candidate.private.txt")]);
   });
 
@@ -53,8 +54,29 @@ describe("loadPrivateCandidate — what the public repo shouldn't say about the 
     const fail = (code: string) => () => {
       throw Object.assign(new Error(code), { code });
     };
-    expect(loadPrivateCandidate(fail("ENOENT"))).toEqual([]);
+    expect(loadPrivateCandidate(fail("ENOENT"))).toEqual({ both: [], INTERNSHIP: [], FULL_TIME: [] });
     expect(() => loadPrivateCandidate(fail("EACCES"))).toThrow("EACCES");
+  });
+
+  it("keeps the lines under a side's heading to that side, where its config says @private", () => {
+    const own = loadPrivateCandidate(reader("Both.\n\n[INTERNSHIP]\nAn intern's.\n# note\n\n[FULL_TIME]\nA graduate's.\n"));
+    expect(own).toEqual({ both: ["Both."], INTERNSHIP: ["An intern's."], FULL_TIME: ["A graduate's."] });
+    const shared = ["First.", "@private", "Last."];
+    expect(candidateLines(shared, own, "INTERNSHIP")).toEqual(["First.", "An intern's.", "Last.", "Both."]);
+    expect(candidateLines(shared, own, "FULL_TIME")).toEqual(["First.", "A graduate's.", "Last.", "Both."]);
+    // Never lost for want of a place, and no marker left behind when there are none.
+    expect(candidateLines(["First."], own, "INTERNSHIP")).toEqual(["First.", "An intern's.", "Both."]);
+    expect(candidateLines(shared, { both: [], INTERNSHIP: [], FULL_TIME: [] }, "INTERNSHIP")).toEqual(["First.", "Last."]);
+  });
+
+  it("is loud about a heading that isn't a side", () => {
+    expect(() => loadPrivateCandidate(reader("[INTERN]\nA line.\n"))).toThrow("no such track as INTERN");
+  });
+
+  it("has a place on both sides of the shipped config", () => {
+    const { configs } = loadScoringConfig();
+    expect(configs.INTERNSHIP.llm.candidate).toContain("@private");
+    expect(configs.FULL_TIME.llm.candidate).toContain("@private");
   });
 
   it("is ignored by git and kept out of the image", () => {

@@ -360,7 +360,7 @@
     "missingLabel": "pay not listed"
   },
   "term": {
-    "_comment": "When an internship runs, from its source or its title. One that names only terms before 'from' is ruled out. One that names none stays in but keeps only missingFraction: in December 2026, 96 of 100 that did name one were for Summer 2027 or earlier. To count Summer 2027 again, put it in 'from', in llm.candidate and in APPLYING_TO (lib/networking/draft.ts).",
+    "_comment": "When an internship runs, from its source or its title. One that names only terms before 'from' is ruled out. One that names none stays in but keeps only missingFraction: in December 2026, 96 of 100 that did name one were for Summer 2027 or earlier. To count Summer 2027 again, put it in 'from', in the [INTERNSHIP] lines of candidate.private.txt and in APPLYING_TO (lib/networking/draft.ts).",
     "maxPoints": 100,
     "from": "Fall 2027",
     "missingFraction": 0.1,
@@ -372,7 +372,7 @@
       "bachelorsExempt": true,
       "bachelorsExemptNote": "Sources list degrees[] as the set of ACCEPTED degrees (Simplify emits [\"Bachelor's\",\"Master's\",\"MBA\",\"PhD\"] for a role open to undergrads). When a bachelor-level entry is present the posting accepts undergrads, so it is NOT disqualified.",
       "bachelorPatterns": ["\\bbachelor'?s?\\b", "\\bb\\.?s\\.?\\b", "\\bb\\.?a\\.?\\b", "\\bundergraduate\\b"],
-      "mastersNote": "You start a master's in Fall 2027, so a posting that accepts master's students is open to you too. Whether one that wants them enrolled sooner will take you is for Claude to judge from the posting.",
+      "mastersNote": "A posting that accepts master's students is open to you too. Whether one that wants them enrolled sooner will take you is for Claude to judge from the posting.",
       "mastersPatterns": ["\\bmaster'?s?\\b", "\\bm\\.?s\\.?\\b", "\\bm\\.?sc\\.?\\b", "\\bm\\.?eng\\.?\\b"],
       "degrees": [
         { "id": "phd", "reason": "requires PhD", "patterns": ["\\bph\\.?\\s?d\\.?\\b", "\\bdoctoral\\b", "\\bdoctorate\\b"] },
@@ -404,7 +404,7 @@
       ]
     },
     "titleLevel": {
-      "notes": "Disqualifies by the job TITLE, independently of degrees[]. Sources tag graduate roles with [\"Bachelor's\"] because a bachelor's is the degree you must already HOLD, so the advancedDegrees bachelor exemption would let them through. A title that also names undergrads, a bachelor's or a master's (\"BS/MS/PhD\", \"MS/PhD\") is open to you and exempt. Titles for graduate or master's students are not ruled out: you start a master's in Fall 2027. Rules are checked in order; every matching rule adds its reason.",
+      "notes": "Disqualifies by the job TITLE, independently of degrees[]. Sources tag graduate roles with [\"Bachelor's\"] because a bachelor's is the degree you must already HOLD, so the advancedDegrees bachelor exemption would let them through. A title that also names undergrads, a bachelor's or a master's (\"BS/MS/PhD\", \"MS/PhD\") is open to you and exempt. Titles for graduate or master's students are not ruled out: those are open to you too. Rules are checked in order; every matching rule adds its reason.",
       "exemptPatterns": [
         "\\bundergrad(?:uate)?s?\\b",
         "\\bbachelor[’']?s?\\b",
@@ -462,12 +462,10 @@
     "enabled": true,
     "model": "claude-sonnet-5-6",
     "effort": "low",
-    "_candidate": "Who the score is for, and what they can take. This repo is public: anything private (citizenship, clearance) goes in config/candidate.private.txt, which git ignores and which is added to this.",
+    "_candidate": "Who the score is for, and what they can take. This repo is public: anything private (citizenship, clearance, when they graduate) goes in config/candidate.private.txt, which git ignores. Its lines for this side go where '@private' is, and its lines for both sides go last.",
     "candidate": [
       "A computer science student at the University of Georgia (UGA), based in the US and looking for work there.",
-      "They finish their bachelor's in May 2027 and start a master's in computer science in Fall 2027, which they expect to finish in May 2029.",
-      "They want software engineering internships during the master's: Fall 2027, Spring 2028, Summer 2028 or later. They can't start one before August 2027, so a Summer 2027 internship is out, and so is a co-op from June to December.",
-      "In each of those they are an enrolled master's student who goes back to school afterwards, and no longer an undergraduate.",
+      "@private",
       "A posting that doesn't say when it runs may still be for one of them: judge the rest of it, and don't bring it up.",
       "Their focus is backend, infrastructure, distributed systems and security. They are comfortable in Go, TypeScript, Python, C/C++, Docker, Kubernetes, AWS and Linux."
     ],
@@ -583,8 +581,7 @@
       "llm": {
         "candidate": [
           "A computer science student at the University of Georgia (UGA), based in the US and happy to live anywhere in it.",
-          "They finish their bachelor's in May 2027 and can start full time from August 2027. Until then they are in school or at a summer internship. A posting for Spring 2027 graduates or one for Summer 2027 graduates means them, and one with a fixed start in June or July 2027 is worth asking about.",
-          "They will hold a bachelor's degree then, not a master's or a PhD.",
+          "@private",
           "Their experience is internships, coursework and projects: no full-time work yet.",
           "They want a first full-time software engineering job.",
           "Their focus is backend, infrastructure, distributed systems and security. They are comfortable in Go, TypeScript, Python, C/C++, Docker, Kubernetes, AWS and Linux."

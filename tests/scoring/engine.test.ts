@@ -435,7 +435,7 @@ describe("disqualifiers — advanced degree", () => {
   });
 
   it.each([[["Master's"]], [["MS"]], [["Master's", "PhD"]]])(
-    "leaves a posting for master's students (%j) in: the user starts a master's in Fall 2027",
+    "leaves a posting for master's students (%j) in: they're open to the user too",
     (degrees) => {
       expect(scoreListing(listing({ degrees }), config, NOW).disqualified).toBe(false);
     },
@@ -553,7 +553,7 @@ describe("disqualifiers — PhD, MBA and new-grad titles", () => {
 
   const allowed: Array<[title: string, degrees: string[]]> = [
     ["Machine Learning Engineering Undergraduate Intern", ["Bachelor's"]],
-    // Graduate and master's titles: the user starts a master's in Fall 2027.
+    // Graduate and master's titles are open to the user too.
     ["Graduate Research Assistant Intern", ["Bachelor's"]],
     ["Grad Student Researcher - Robotics", []],
     ["Quantitative Master’s Intern - Investments", []],

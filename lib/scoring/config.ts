@@ -221,7 +221,7 @@ export const ScoringConfigSchema = z.object({
     enabled: z.boolean(),
     model: z.string().min(1),
     effort: z.enum(["low", "medium", "high", "xhigh", "max"]),
-    /** Who the score is for, one statement per line. See also loadPrivateCandidate. */
+    /** Who the score is for, one statement per line; `@private` stands for the side's own private lines. See candidateLines. */
     candidate: z.array(z.string().trim().min(1)).min(1),
     maxAdjustment: z.number().int().min(0),
     maxPostingTextChars: z.number().int().positive(),
@@ -269,23 +269,53 @@ export const SCORING_CONFIG_PATH: string = resolveConfigPath();
 /** Kept beside scoring.json, out of git: what Claude should know about the user but the public repo shouldn't. */
 const PRIVATE_CANDIDATE_FILE = "candidate.private.txt";
 const MAX_PRIVATE_CANDIDATE_CHARS = 2000;
+/** In `llm.candidate`, where the side's own private lines go. */
+const PRIVATE_LINES = "@private";
 
-/** The private lines about the candidate, or [] when there is no such file. */
+/** The private lines: one side's own, and the ones both sides get. */
+export type PrivateCandidate = Record<Track | "both", string[]>;
+
+/**
+ * The private lines about the candidate, all empty when there is no such file.
+ * Lines under an `[INTERNSHIP]` or `[FULL_TIME]` heading are for that side
+ * only; the ones above any heading are for both.
+ */
 export function loadPrivateCandidate(
   readFile: (filePath: string) => string = (filePath) => readFileSync(filePath, "utf8"),
-): string[] {
+): PrivateCandidate {
+  const lines: PrivateCandidate = { both: [], INTERNSHIP: [], FULL_TIME: [] };
+  const filePath = path.join(path.dirname(resolveConfigPath()), PRIVATE_CANDIDATE_FILE);
   let text: string;
   try {
-    text = readFile(path.join(path.dirname(resolveConfigPath()), PRIVATE_CANDIDATE_FILE));
+    text = readFile(filePath);
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return lines;
     throw err;
   }
-  return text
-    .slice(0, MAX_PRIVATE_CANDIDATE_CHARS)
-    .split("\n")
-    .map((line) => line.trim())
-    .filter((line) => line !== "" && !line.startsWith("#"));
+  let side: keyof PrivateCandidate = "both";
+  for (const line of text.slice(0, MAX_PRIVATE_CANDIDATE_CHARS).split("\n").map((raw) => raw.trim())) {
+    if (line === "" || line.startsWith("#")) continue;
+    const heading = /^\[(.+)\]$/.exec(line)?.[1];
+    if (heading === undefined) {
+      lines[side].push(line);
+      continue;
+    }
+    const track = TRACKS.find((t) => t === heading);
+    if (!track) throw new ScoringConfigError(filePath, `no such track as ${heading} (use ${TRACKS.join(", ")})`);
+    side = track;
+  }
+  return lines;
+}
+
+/**
+ * Everything Claude is told about the candidate for one side: the config's
+ * lines, with the side's private ones where `@private` stands (last if it
+ * doesn't), then the private ones for both.
+ */
+export function candidateLines(shared: readonly string[], own: PrivateCandidate, track: Track): string[] {
+  const at = shared.indexOf(PRIVATE_LINES);
+  const [before, after] = at === -1 ? [shared, []] : [shared.slice(0, at), shared.slice(at + 1)];
+  return [...before, ...own[track], ...after, ...own.both];
 }
 
 // ---------------------------------------------------------------------------

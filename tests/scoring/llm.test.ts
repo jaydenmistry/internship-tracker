@@ -77,8 +77,8 @@ describe("assessPosting — happy path", () => {
 
   it("tells Claude who the score is for, in the config's own words", async () => {
     const client = mockClient(json(3, "Good fit."));
-    await assessPosting(input, client, { candidate: ["Graduates in May 2027.", "Wants backend work."] });
-    expect(client.calls[0].system).toContain("- Graduates in May 2027.\n- Wants backend work.\n");
+    await assessPosting(input, client, { candidate: ["Graduates in May 2030.", "Wants backend work."] });
+    expect(client.calls[0].system).toContain("- Graduates in May 2030.\n- Wants backend work.\n");
   });
 
   it("strips a markdown code fence", async () => {
@@ -317,7 +317,7 @@ describe("config-driven options", () => {
 });
 
 describe("assessmentKey — which question a saved assessment answered", () => {
-  const base = { model: "claude-x", effort: "low", candidate: ["Graduates in May 2027."], maxAdjustment: 15 } as const;
+  const base = { model: "claude-x", effort: "low", candidate: ["Graduates in May 2030."], maxAdjustment: 15 } as const;
 
   it("is the same for the same question, and defaults count as what they stand for", () => {
     expect(assessmentKey(base)).toBe(assessmentKey({ ...base, candidate: [...base.candidate] }));
@@ -327,7 +327,7 @@ describe("assessmentKey — which question a saved assessment answered", () => {
   it.each([
     ["the model", { model: "claude-y" }],
     ["the effort", { effort: "high" as const }],
-    ["the candidate", { candidate: ["Graduates in December 2027."] }],
+    ["the candidate", { candidate: ["Graduates in December 2030."] }],
     ["the bound", { maxAdjustment: 10 }],
     ["how much of the posting is sent", { maxPostingTextChars: 100 }],
   ])("changes with %s", (_what, change) => {
@@ -382,16 +382,18 @@ describe("the two searches", () => {
     // Changing this key marks every saved internship assessment as out of date,
     // which costs a Claude call each to put right. If you meant to, update it,
     // measure the new prompt (see createScoringClient) and ask for a re-read.
+    // This covers the public lines and where "@private" stands among them; an
+    // edit to config/candidate.private.txt changes the live key as well.
     const { model, effort, candidate, maxAdjustment, maxPostingTextChars } = configs.INTERNSHIP.llm;
     expect(assessmentKey({ track: "INTERNSHIP", model, effort, candidate, maxAdjustment, maxPostingTextChars })).toBe(
-      "ae5228122335da92",
+      "1ed98f02ce6e0baa",
     );
   });
 
   it("leaves the full-time question alone when only internships change", () => {
     const { model, effort, candidate, maxAdjustment, maxPostingTextChars } = configs.FULL_TIME.llm;
     expect(assessmentKey({ track: "FULL_TIME", model, effort, candidate, maxAdjustment, maxPostingTextChars })).toBe(
-      "1c27b631db0b6c68",
+      "34d6b20509310dc6",
     );
   });
 });

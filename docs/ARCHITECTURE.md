@@ -847,7 +847,8 @@ run. Any content change rescores the whole catalog on the next run.
 - `llm.*` — enabled, model, effort, max adjustment, text/rationale/token caps,
   and `candidate`: who the score is for. The comment on `createScoringClient` in
   `lib/scoring/llm.ts` has the measurements behind the model and the prompt.
-  Private details go in `config/candidate.private.txt`, read on every run too.
+  Private details go in `config/candidate.private.txt`, read on every run too;
+  `candidateLines` in `lib/scoring/config.ts` puts the two together.
 
 **`SCORING_ENGINE_VERSION` in `lib/scoring/engine.ts` — code, needs a deploy.**
 Bump it when scoring logic changes (see above).
